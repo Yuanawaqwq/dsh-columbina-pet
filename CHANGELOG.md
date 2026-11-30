@@ -1,5 +1,9 @@
 # 更新日志
 
+## 未发布
+
+- **保存配置**：`PUT /config` 根据同一次用户层读取判断文件是否损坏并保留原有字段，消除了两次预检读取之间的竞态。普通保存的预检读取 **2 → 1** 次。计入成功响应重读默认层和用户层各一次后，路由内的文件内容读取合计 **4 → 3** 次（无额外宠物配置的测试场景）。损坏配置需要 `409` 确认，确认后可通过 `?force=1` 重建。文件与请求体同时无效时，当前会先返回 `409`。
+
 ## 1.2.7 — 2026-11-19
 
 - **天气取数重构（`runtime/electron-helper/voice/voice.js`）**：`savedGeo()`（内存 > 存档，只校验 `isFinite(lat/lon)`，**过期也返回**）、`geoFresh(geo)`（24 h）、`fetchGeo()`（ipwho.is，超时 9000 → 6000）、`locate(force)`：`force` 时 `fetchGeo().catch(err => saved ? saved : throw err)`，非 force 时无坐标才等网络、有坐标但过期则后台刷新并立刻返回旧坐标。新增 `localizeCityWithin(geo, ms)` 与天气请求并行，`readWeather` 里 `Promise.all([weatherP, cityP])`，等待上限 1500 → **2500 ms**（实测 geocoding 2012 ms，1.5 s 必然错过），`w.city = (g && g.cityZh) || geo.cityZh || geo.city || ''`。`fetchGeo()` 同城时把旧 `cityZh` 接过来（ipwho.is 只回英文，旧逻辑一覆盖即丢）；`localizeCity()` 超时后不再被丢弃，成功时回写 `WEATHER_GEO_KEY` 并同步改 `weatherCache.city`；`loadWeatherCache()` 开机对缺 `cityZh` 的坐标预热一次

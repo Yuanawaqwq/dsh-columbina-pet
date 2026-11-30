@@ -1,5 +1,9 @@
 * text=auto
 
+# 运行入口的源码切片测试依赖 LF 换行。
+/lib/index.js text eol=lf
+/lib/client.js text eol=lf
+
 # 二进制素材：不要做换行符转换或 diff
 *.webm binary
 *.ogg binary
