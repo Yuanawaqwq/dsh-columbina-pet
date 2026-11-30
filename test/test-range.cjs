@@ -4,8 +4,54 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const http = require("http");
-const { createReadStream } = require("fs");
-const { fstatSync } = require("fs");
+const { pipeline } = require("node:stream/promises");
+
+let activeProbe;
+function startProbe(options = {}) {
+  activeProbe = { handles: [], streams: [], ...options };
+  return activeProbe;
+}
+
+function observeStream(probe, stream) {
+  probe.streams.push(stream);
+  if (probe.failOnRead) stream.once("resume", () => stream.destroy(new Error("injected read error")));
+  // Keep the real file stream open without sending a body until the client sees the headers.
+  if (probe.blockReads) stream._read = () => {};
+  return stream;
+}
+
+async function open(file, flags) {
+  const probe = activeProbe;
+  const handle = await fs.promises.open(file, flags);
+  if (!probe) return handle;
+  probe.handles.push(handle);
+  if (probe.afterStat) {
+    const stat = handle.stat.bind(handle);
+    handle.stat = async () => {
+      const snapshot = await stat();
+      await probe.afterStat();
+      return snapshot;
+    };
+  }
+  const createStream = handle.createReadStream.bind(handle);
+  handle.createReadStream = (options) => observeStream(probe, createStream(options));
+  return handle;
+}
+
+async function closedStreamsAndHandles(probe) {
+  await Promise.all(probe.streams.map((stream) => {
+    if (stream.closed) return;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("file stream did not close")), 5000);
+      stream.once("close", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }));
+  return probe.streams.length > 0 && probe.streams.every((stream) => stream.destroyed) &&
+    probe.handles.length > 0 && probe.handles.every((handle) => handle.fd === -1);
+}
 
 const src = fs.readFileSync(path.join(__dirname, "..", "lib", "index.js"), "utf8");
 const start = src.indexOf("function parseRangeHeader(");
@@ -14,18 +60,38 @@ if (start < 0 || end < 0) throw new Error("切片失败");
 const code = src.slice(start, end);
 
 const { sendFile } = new Function(
-  "createReadStream",
-  "fstatSync",
+  "open",
+  "pipeline",
   code + "\nreturn { sendFile };",
-)(createReadStream, fstatSync);
+)(open, pipeline);
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pet-range-"));
 const file = path.join(tmpDir, "sample.bin");
 const BODY = Buffer.from("0123456789abcdefghij", "utf8"); // 20 字节
 fs.writeFileSync(file, BODY);
+const largeFile = path.join(tmpDir, "large.bin");
+const largeSize = 32 * 1024 * 1024;
+fs.writeFileSync(largeFile, "");
+fs.truncateSync(largeFile, largeSize);
+const swapFile = path.join(tmpDir, "swapped.bin");
+const replacementFile = path.join(tmpDir, "replacement.bin");
+const retiredFile = path.join(tmpDir, "retired.bin");
+const replacementBody = Buffer.from("abcdefghijklmnopqrstuvwxyz0123456789");
+fs.writeFileSync(swapFile, BODY);
+fs.writeFileSync(replacementFile, replacementBody);
 
 const server = http.createServer((req, res) => {
+  if (activeProbe?.blockReads) {
+    const writeHead = res.writeHead;
+    res.writeHead = function (...args) {
+      writeHead.apply(this, args);
+      this.flushHeaders();
+      return this;
+    };
+  }
   if (req.url === "/ok") sendFile(res, file, "application/octet-stream", req);
+  else if (req.url === "/large") sendFile(res, largeFile, "application/octet-stream", req);
+  else if (req.url === "/swap") sendFile(res, swapFile, "application/octet-stream", req);
   else if (req.url === "/404") {
     res.writeHead(404);
     res.end();
@@ -38,6 +104,7 @@ function request(pathname, headers = {}) {
       { host: "127.0.0.1", port: server.address().port, path: pathname, headers },
       (res) => {
         const chunks = [];
+        res.on("error", reject);
         res.on("data", (c) => chunks.push(c));
         res.on("end", () =>
           resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }),
@@ -45,6 +112,28 @@ function request(pathname, headers = {}) {
       },
     );
     req.on("error", reject);
+    req.setTimeout(5000, () => req.destroy(new Error("timed out waiting for a response")));
+    req.end();
+  });
+}
+
+function abortResponse({ afterHeaders = false } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      host: "127.0.0.1", port: server.address().port, path: "/large",
+      headers: { Range: "bytes=1-" },
+    }, (res) => {
+      res.once("error", reject);
+      res.once("end", () => reject(new Error("response ended before its first chunk")));
+      const abort = (bytes) => {
+        req.destroy();
+        resolve({ status: res.statusCode, headers: res.headers, bytes });
+      };
+      if (afterHeaders) abort(0);
+      else res.once("data", (chunk) => abort(chunk.length));
+    });
+    req.once("error", reject);
+    req.setTimeout(5000, () => req.destroy(new Error("timed out waiting for the first chunk")));
     req.end();
   });
 }
@@ -116,12 +205,90 @@ server.listen(0, "127.0.0.1", async () => {
       missingRejected = e.code === "ECONNRESET" || e.code === "ECONNABORTED";
     }
     ok(missingRejected, "缺失文件 → 连接被销毁（不挂、不长时间僵持）");
+
+    const counted = startProbe();
+    r = await request("/ok", { Range: "bytes=0-9", "If-None-Match": etag });
+    ok(r.status === 206 && r.body.equals(BODY.subarray(0, 10)), "匹配 ETag 的有效 Range 仍返回 206 和分段正文");
+    ok(counted.handles.length === 1, "206 只打开一个文件句柄", `${counted.handles.length} opens`);
+    ok(await closedStreamsAndHandles(counted), "正常完成 206 后销毁流并关闭句柄");
+
+    const wholeFile = startProbe();
+    r = await request("/ok");
+    ok(r.status === 200 && r.body.equals(BODY) && wholeFile.handles.length === 1, "200 整文件也只打开一个句柄");
+    ok(await closedStreamsAndHandles(wholeFile), "正常完成 200 后销毁流并关闭句柄");
+
+    const interrupted = startProbe();
+    const partial = await abortResponse();
+    ok(partial.status === 206 && partial.bytes > 0 && partial.bytes < largeSize - 1,
+      "客户端收到 206 的首块后中断连接");
+    ok(await closedStreamsAndHandles(interrupted), "客户端中途断开后销毁流并关闭句柄");
+    ok(interrupted.streams.some((stream) => !stream.readableEnded), "断开时分段正文还没读完");
+
+    const errored = startProbe({ failOnRead: true });
+    let readRejected = false;
+    try {
+      await request("/ok", { Range: "bytes=0-9" });
+    } catch (e) {
+      readRejected = e.code === "ECONNRESET" || e.code === "ECONNABORTED";
+    }
+    ok(readRejected, "分段读取报错时关闭 HTTP 响应");
+    ok(await closedStreamsAndHandles(errored), "分段读取报错后销毁流并关闭句柄");
+
+    const replaced = startProbe({
+      async afterStat() {
+        // Windows permits renaming the open file away, but not overwriting it directly.
+        await fs.promises.rename(swapFile, retiredFile);
+        await fs.promises.rename(replacementFile, swapFile);
+      },
+    });
+    r = await request("/swap", { Range: "bytes=10-" });
+    ok(r.status === 206 && r.headers["content-range"] === "bytes 10-19/20" &&
+      r.headers["content-length"] === "10" && r.body.equals(BODY.subarray(10)),
+      "stat 后同名替换，已打开请求的响应头和正文仍来自原文件");
+    ok(await closedStreamsAndHandles(replaced), "同名替换后的旧句柄正常关闭");
+    activeProbe = undefined;
+    r = await request("/swap", { Range: "bytes=10-" });
+    ok(r.status === 206 && r.headers["content-range"] === "bytes 10-35/36" &&
+      r.headers["content-length"] === "26" && r.body.equals(replacementBody.subarray(10)),
+      "后续请求读取同名替换后的文件");
+
+    let releaseBoth;
+    const bothReady = new Promise((resolve) => { releaseBoth = resolve; });
+    let statCount = 0;
+    const concurrent = startProbe({
+      async afterStat() {
+        if (++statCount === 2) releaseBoth();
+        await bothReady;
+      },
+    });
+    const [left, right] = await Promise.all([
+      request("/ok", { Range: "bytes=0-4" }),
+      request("/ok", { Range: "bytes=12-16" }),
+    ]);
+    ok(statCount === 2 && concurrent.handles.length === 2 && concurrent.handles[0] !== concurrent.handles[1],
+      "两个请求同时持有各自的文件句柄");
+    ok(left.status === 206 && left.headers["content-range"] === "bytes 0-4/20" &&
+      left.body.equals(BODY.subarray(0, 5)) && right.status === 206 &&
+      right.headers["content-range"] === "bytes 12-16/20" && right.body.equals(BODY.subarray(12, 17)),
+      "并发请求各自返回正确的范围和字节");
+    ok(await closedStreamsAndHandles(concurrent), "并发传输各自关闭句柄");
+
+    const headersOnly = startProbe({ blockReads: true });
+    const headersResponse = await abortResponse({ afterHeaders: true });
+    ok(headersResponse.status === 206 && headersResponse.headers["content-range"] === `bytes 1-${largeSize - 1}/${largeSize}`,
+      "客户端收到有效的 206 响应头后立刻断开");
+    ok(await closedStreamsAndHandles(headersOnly), "收到响应头后立即断开也会销毁流并关闭句柄");
+    ok(headersOnly.streams.every((stream) => stream.bytesRead === 0 && !stream.readableEnded),
+      "响应头后断开发生在读取任何正文之前");
   } catch (e) {
     fail++;
     console.error("测试异常:", e);
   } finally {
     server.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    for (const asset of [file, largeFile, swapFile, replacementFile, retiredFile]) {
+      if (fs.existsSync(asset)) fs.unlinkSync(asset);
+    }
+    fs.rmdirSync(tmpDir);
     console.log(`\n${pass} passed, ${fail} failed`);
     process.exit(fail === 0 ? 0 : 1);
   }
