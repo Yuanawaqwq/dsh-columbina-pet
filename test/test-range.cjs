@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-/* sendFile Range 支持的真 HTTP 测试：切出实现，起本地 server，用 node:http 客户端验证 */
+/* Run the same asset contract over the HTTP and desktop bridge handlers. */
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const http = require("http");
 const { pipeline } = require("node:stream/promises");
+const { handleBridgeRequest } = require("../runtime/electron-helper/bridge-request.js");
 
 let activeProbe;
 function startProbe(options = {}) {
@@ -53,6 +54,23 @@ async function closedStreamsAndHandles(probe) {
     probe.handles.length > 0 && probe.handles.every((handle) => handle.fd === -1);
 }
 
+async function closedWithoutStream(probe) {
+  if (probe.handles.length !== 1 || probe.streams.length !== 0) return false;
+  const [handle] = probe.handles;
+  if (handle.fd === -1) return true;
+  return new Promise((resolve) => {
+    const onClose = () => {
+      clearTimeout(timer);
+      resolve(handle.fd === -1);
+    };
+    const timer = setTimeout(() => {
+      handle.off("close", onClose);
+      resolve(false);
+    }, 5000);
+    handle.once("close", onClose);
+  });
+}
+
 const src = fs.readFileSync(path.join(__dirname, "..", "lib", "index.js"), "utf8");
 const start = src.indexOf("function parseRangeHeader(");
 const end = src.indexOf("/** 该宠物是否参与桌面模式");
@@ -77,8 +95,6 @@ const swapFile = path.join(tmpDir, "swapped.bin");
 const replacementFile = path.join(tmpDir, "replacement.bin");
 const retiredFile = path.join(tmpDir, "retired.bin");
 const replacementBody = Buffer.from("abcdefghijklmnopqrstuvwxyz0123456789");
-fs.writeFileSync(swapFile, BODY);
-fs.writeFileSync(replacementFile, replacementBody);
 
 const server = http.createServer((req, res) => {
   if (activeProbe?.blockReads) {
@@ -98,7 +114,7 @@ const server = http.createServer((req, res) => {
   } else sendFile(res, path.join(tmpDir, "missing.bin"), "application/octet-stream", req);
 });
 
-function request(pathname, headers = {}) {
+function httpRequest(pathname, headers = {}) {
   return new Promise((resolve, reject) => {
     const req = http.request(
       { host: "127.0.0.1", port: server.address().port, path: pathname, headers },
@@ -117,7 +133,7 @@ function request(pathname, headers = {}) {
   });
 }
 
-function abortResponse({ afterHeaders = false } = {}) {
+function abortHttpResponse({ afterHeaders = false } = {}) {
   return new Promise((resolve, reject) => {
     const req = http.request({
       host: "127.0.0.1", port: server.address().port, path: "/large",
@@ -138,6 +154,47 @@ function abortResponse({ afterHeaders = false } = {}) {
   });
 }
 
+class FakeResponse {
+  constructor(body, { status, headers }) {
+    Object.assign(this, { body, status, headers });
+  }
+}
+
+const bridgeAssets = { "/ok": file, "/large": largeFile, "/swap": swapFile, "/missing": path.join(tmpDir, "missing.bin") };
+const bridgeDeps = {
+  open,
+  Response: FakeResponse,
+  logger: { error() {} },
+  async bridgeRequest(_method, pathname) {
+    return { status: 200, file: bridgeAssets[pathname], contentType: "application/octet-stream" };
+  },
+};
+
+async function bridgeResponse(pathname, headers) {
+  return handleBridgeRequest({
+    url: `dsh-columbina-pet-bridge://dsh-pet${pathname}`,
+    headers: new Headers(headers),
+  }, bridgeDeps);
+}
+
+async function bridgeFetch(pathname, headers) {
+  const response = await bridgeResponse(pathname, headers);
+  if (response.body === null || typeof response.body === "string") {
+    return { ...response, body: Buffer.from(response.body ?? "") };
+  }
+  const chunks = [];
+  for await (const chunk of response.body) chunks.push(chunk);
+  return { ...response, body: Buffer.concat(chunks) };
+}
+
+async function abortBridgeResponse({ afterHeaders = false } = {}) {
+  const { status, headers, body } = await bridgeResponse("/large", { Range: "bytes=1-" });
+  const reader = body.getReader();
+  const bytes = afterHeaders ? 0 : (await reader.read()).value.byteLength;
+  await reader.cancel();
+  return { status, headers, bytes };
+}
+
 let pass = 0;
 let fail = 0;
 function ok(cond, label, extra) {
@@ -150,20 +207,36 @@ function ok(cond, label, extra) {
   }
 }
 
-server.listen(0, "127.0.0.1", async () => {
-  try {
-    console.log("sendFile");
+async function runContract({ name, request, abortResponse, isReadError }) {
+    console.log(name);
+    activeProbe = undefined;
+    if (fs.existsSync(retiredFile)) fs.unlinkSync(retiredFile);
+    fs.writeFileSync(swapFile, BODY);
+    fs.writeFileSync(replacementFile, replacementBody);
     let r = await request("/ok");
     ok(r.status === 200, "无 Range → 200", r.status);
     ok(r.headers["accept-ranges"] === "bytes", "200 带 accept-ranges: bytes", r.headers["accept-ranges"]);
     ok(r.headers["content-length"] === String(BODY.length), "200 content-length = 20", r.headers["content-length"]);
     ok(r.body.equals(BODY), "200 返回完整 20 字节");
+    const etag = r.headers.etag;
+    const { size, mtimeMs } = fs.statSync(file);
+    ok(etag === `"${size.toString(16)}-${Math.floor(mtimeMs).toString(16)}"`, "200 ETag 与文件 stat 的指纹一致");
+    if (name === "bridge") ok(r.headers["access-control-allow-origin"] === "*", "200 保留跨 scheme CORS");
 
     r = await request("/ok", { Range: "bytes=0-9" });
     ok(r.status === 206, "Range 0-9 → 206", r.status);
     ok(r.headers["content-range"] === `bytes 0-9/${BODY.length}`, "206 content-range 正确", r.headers["content-range"]);
     ok(r.headers["content-length"] === "10", "206 content-length = 10", r.headers["content-length"]);
     ok(r.body.toString() === "0123456789", "206 前 10 字节正确", JSON.stringify(r.body.toString()));
+    ok(r.headers["accept-ranges"] === "bytes" && r.headers.etag === etag, "206 与 200 共享 Range 能力和 ETag");
+    if (name === "bridge") ok(r.headers["access-control-allow-origin"] === "*", "206 保留跨 scheme CORS");
+
+    r = await request("/large", { Range: "bytes=0-1023" });
+    ok(r.status === 206 && r.headers["content-range"] === `bytes 0-1023/${largeSize}` &&
+      r.headers["content-length"] === "1024" && r.body.equals(Buffer.alloc(1024)), "0-1023 只返回 1024 个请求字节");
+
+    r = await request("/ok", { Range: "bytes=0-" });
+    ok(r.status === 206 && r.headers["content-range"] === "bytes 0-19/20" && r.body.equals(BODY), "0- 是全量正文的 206");
 
     r = await request("/ok", { Range: "bytes=10-" });
     ok(r.status === 206, "开放式 Range 10- → 206", r.status);
@@ -179,9 +252,14 @@ server.listen(0, "127.0.0.1", async () => {
     ok(r.headers["content-range"] === `bytes 5-19/${BODY.length}`, "末端被夹到 19", r.headers["content-range"]);
     ok(r.body.length === 15, "5-999 实际 15 字节", r.body.length);
 
+    const unsatisfied = startProbe();
     r = await request("/ok", { Range: "bytes=99-120" });
     ok(r.status === 416, "起点越界 → 416", r.status);
     ok(r.headers["content-range"] === `bytes */${BODY.length}`, "416 content-range */20", r.headers["content-range"]);
+    ok(r.body.length === 0 && r.headers["accept-ranges"] === "bytes", "416 无正文且保留 Range 能力");
+    ok(await closedWithoutStream(unsatisfied), "416 直接关闭文件句柄，无需创建流");
+    if (name === "bridge") ok(r.headers["access-control-allow-origin"] === "*", "416 保留跨 scheme CORS");
+    activeProbe = undefined;
 
     r = await request("/ok", { Range: "items=0-9" });
     ok(r.status === 200, "非 bytes 单位 → 退 200", r.status);
@@ -192,19 +270,27 @@ server.listen(0, "127.0.0.1", async () => {
     r = await request("/ok", { Range: "bytes=0-9", "If-None-Match": '"x"' });
     ok(r.status === 206, "带 Range 时不走 304", r.status);
 
-    const first = await request("/ok");
-    const etag = first.headers["etag"];
+    const cached = startProbe();
     r = await request("/ok", { "If-None-Match": etag });
     ok(r.status === 304, "无 Range + 匹配 etag → 304", r.status);
     ok(r.body.length === 0, "304 无 body", r.body.length);
+    ok(r.headers.etag === etag, "304 返回与 200 相同的 ETag");
+    ok(await closedWithoutStream(cached), "304 直接关闭文件句柄，无需创建流");
+    if (name === "bridge") ok(r.headers["access-control-allow-origin"] === "*", "304 保留跨 scheme CORS");
+    activeProbe = undefined;
 
-    let missingRejected = false;
-    try {
-      await request("/missing");
-    } catch (e) {
-      missingRejected = e.code === "ECONNRESET" || e.code === "ECONNABORTED";
+    if (name === "bridge") {
+      r = await request("/missing");
+      ok(r.status === 500 && r.headers["access-control-allow-origin"] === "*", "bridge 缺失素材保留带 CORS 的 500");
+    } else {
+      let missingRejected = false;
+      try {
+        await request("/missing");
+      } catch (e) {
+        missingRejected = e.code === "ECONNRESET" || e.code === "ECONNABORTED";
+      }
+      ok(missingRejected, "缺失文件 → 连接被销毁（不挂、不长时间僵持）");
     }
-    ok(missingRejected, "缺失文件 → 连接被销毁（不挂、不长时间僵持）");
 
     const counted = startProbe();
     r = await request("/ok", { Range: "bytes=0-9", "If-None-Match": etag });
@@ -223,15 +309,16 @@ server.listen(0, "127.0.0.1", async () => {
       "客户端收到 206 的首块后中断连接");
     ok(await closedStreamsAndHandles(interrupted), "客户端中途断开后销毁流并关闭句柄");
     ok(interrupted.streams.some((stream) => !stream.readableEnded), "断开时分段正文还没读完");
+    if (name === "bridge") ok(interrupted.streams[0].bytesRead < 1024 * 1024, "bridge 首块后取消时读取少于 1 MiB");
 
     const errored = startProbe({ failOnRead: true });
     let readRejected = false;
     try {
       await request("/ok", { Range: "bytes=0-9" });
     } catch (e) {
-      readRejected = e.code === "ECONNRESET" || e.code === "ECONNABORTED";
+      readRejected = isReadError(e);
     }
-    ok(readRejected, "分段读取报错时关闭 HTTP 响应");
+    ok(readRejected, "分段读取报错时中止响应正文");
     ok(await closedStreamsAndHandles(errored), "分段读取报错后销毁流并关闭句柄");
 
     const replaced = startProbe({
@@ -280,6 +367,32 @@ server.listen(0, "127.0.0.1", async () => {
     ok(await closedStreamsAndHandles(headersOnly), "收到响应头后立即断开也会销毁流并关闭句柄");
     ok(headersOnly.streams.every((stream) => stream.bytesRead === 0 && !stream.readableEnded),
       "响应头后断开发生在读取任何正文之前");
+
+    return etag;
+}
+
+server.listen(0, "127.0.0.1", async () => {
+  try {
+    const httpTag = await runContract({
+      name: "HTTP", request: httpRequest, abortResponse: abortHttpResponse,
+      isReadError: (error) => error.code === "ECONNRESET" || error.code === "ECONNABORTED",
+    });
+    const bridgeTag = await runContract({
+      name: "bridge", request: bridgeFetch, abortResponse: abortBridgeResponse,
+      isReadError: (error) => error.message === "injected read error",
+    });
+    ok(httpTag === bridgeTag, "HTTP 和 bridge 对同一素材返回相同的 ETag");
+
+    const request = { url: "dsh-columbina-pet-bridge://dsh-pet/config?pet=1", method: "PUT", async text() { return '{"enabled":true}'; } };
+    const data = await handleBridgeRequest(request, {
+      Response: FakeResponse,
+      async bridgeRequest(...args) {
+        return { status: 201, contentType: "application/json", body: JSON.stringify(args) };
+      },
+    });
+    ok(data.status === 201 && data.headers["access-control-allow-origin"] === "*" &&
+      data.headers["content-type"] === "application/json" &&
+      data.body === JSON.stringify(["PUT", "/config?pet=1", '{"enabled":true}']), "bridge 保留非素材请求转发和响应");
   } catch (e) {
     fail++;
     console.error("测试异常:", e);

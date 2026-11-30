@@ -1,4 +1,3 @@
-const { open } = require('node:fs/promises');
 const { Readable } = require('node:stream');
 
 // Match the host HTTP single-range contract in lib/index.js.
@@ -22,11 +21,9 @@ function parseRangeHeader(header, size) {
   return { start, end: Math.min(end, size - 1) };
 }
 
-async function mediaResponse(file, contentType, requestHeaders) {
-  const headers = {
-    'access-control-allow-origin': '*',
-    'cache-control': 'public, max-age=3600',
-  };
+async function mediaResponse(file, requestHeaders, responseHeaders, { open, Response }) {
+  const { 'content-type': contentType, ...headers } = responseHeaders;
+  headers['cache-control'] = 'public, max-age=3600';
   let handle;
   let stream;
   try {

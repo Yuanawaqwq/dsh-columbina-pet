@@ -50,7 +50,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { readFileSync, writeFileSync } = require('node:fs');
 const fsPromises = require('node:fs/promises');
-const { mediaResponse } = require('./media-response.js');
+const { handleBridgeRequest } = require('./bridge-request.js');
 // 点击穿透兜底通道的纯判定（不依赖 Electron 的 forward 鼠标钩子；见文件头注释）
 const { decideWindowIgnore, pointerZone } = require('./pointer-target.js');
 // 置顶看门狗：WS_EX_TOPMOST 只是样式位，不等于窗口真的在置顶带（见 topmost-watchdog.js 头部）
@@ -637,29 +637,6 @@ function startBridgeCallback() {
   return server;
 }
 
-/** 处理一个渲染端请求：拼宿主请求行 → 等应答 → 组装 Response（素材读盘） */
-async function handleBridgeRequest(request) {
-  const url = new URL(request.url); // dsh-columbina-pet-bridge://dsh-pet/dsh-columbina-pet-7340/...
-  const method = request.method || 'GET';
-  let body;
-  if (method === 'POST' || method === 'PUT') {
-    body = await request.text();
-  }
-  const resp = await bridgeRequest(method, url.pathname + url.search, body);
-  const headers = { 'access-control-allow-origin': '*' }; // 渲染端页面是 file:// 源，scheme 跨源需 CORS
-  if (resp.contentType) headers['content-type'] = resp.contentType;
-  if (resp.file) {
-    // 宿主解析素材路径，Electron 按渲染端的 Range 从同一个句柄流式响应。
-    try {
-      return await mediaResponse(resp.file, resp.contentType, request.headers);
-    } catch (e) {
-      console.error('[dsh-pet-desktop-helper] bridge file read failed:', resp.file, e);
-      return new Response('dsh-pet: asset read failed', { status: 500, headers });
-    }
-  }
-  return new Response(resp.body ?? '', { status: resp.status || 200, headers });
-}
-
 // ---------- 系统托盘：桌面端显示开关 ----------
 // 为什么托盘放在本进程：它是桌面模式唯一「不进浏览器」的入口。某只宠物的 display 被改成
 // web/none 之后，它在桌面上就没有窗口了，**它自己的右键菜单也跟着消失**；托盘是此时唯一还能
@@ -848,7 +825,7 @@ app.whenReady().then(() => {
   if (BRIDGE) {
     // 自定义 scheme 接住渲染端全部请求（配置/余额/碎碎念/广播/素材）
     protocol.handle('dsh-columbina-pet-bridge', (request) =>
-      handleBridgeRequest(request).catch((e) => {
+      handleBridgeRequest(request, { bridgeRequest }).catch((e) => {
         console.error('[dsh-pet-desktop-helper] bridge handler error:', String(e && e.message ? e.message : e));
         return new Response('dsh-pet: bridge error', {
           status: 502,
