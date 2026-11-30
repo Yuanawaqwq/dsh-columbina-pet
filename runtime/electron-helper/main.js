@@ -50,6 +50,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { readFileSync, writeFileSync } = require('node:fs');
 const fsPromises = require('node:fs/promises');
+const { mediaResponse } = require('./media-response.js');
 // 点击穿透兜底通道的纯判定（不依赖 Electron 的 forward 鼠标钩子；见文件头注释）
 const { decideWindowIgnore, pointerZone } = require('./pointer-target.js');
 // 置顶看门狗：WS_EX_TOPMOST 只是样式位，不等于窗口真的在置顶带（见 topmost-watchdog.js 头部）
@@ -648,12 +649,9 @@ async function handleBridgeRequest(request) {
   const headers = { 'access-control-allow-origin': '*' }; // 渲染端页面是 file:// 源，scheme 跨源需 CORS
   if (resp.contentType) headers['content-type'] = resp.contentType;
   if (resp.file) {
-    // 素材：直接读盘返回（宿主已解析好绝对路径；带 range 让视频能拖动进度条）
+    // 宿主解析素材路径，Electron 按渲染端的 Range 从同一个句柄流式响应。
     try {
-      const data = await fsPromises.readFile(resp.file);
-      // 不套 `new Uint8Array(data)`：Buffer 本身就是 Uint8Array，那次转换是逐元素拷贝，
-      // 20 MiB 素材会白白多占一份内存（实测峰值 80 MiB → 60 MiB）。
-      return new Response(data, { status: resp.status || 200, headers });
+      return await mediaResponse(resp.file, resp.contentType, request.headers);
     } catch (e) {
       console.error('[dsh-pet-desktop-helper] bridge file read failed:', resp.file, e);
       return new Response('dsh-pet: asset read failed', { status: 500, headers });
