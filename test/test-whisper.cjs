@@ -10,12 +10,20 @@ const code = src.slice(start, end);
 // ---- 假 DOM ----
 function makeStyle() {
   const vars = new Map();
-  return {
+  const writes = [];
+  const style = {
+    writes,
     cssText: '',
     left: '', top: '', width: '', height: '',
-    setProperty(k, v) { vars.set(k, v); },
+    setProperty(k, v) { writes.push(k); vars.set(k, v); },
     getPropertyValue(k) { return vars.get(k) || ''; },
   };
+  return new Proxy(style, {
+    set(target, key, value) {
+      writes.push(key);
+      return Reflect.set(target, key, value);
+    },
+  });
 }
 function makeClassList() {
   const set = new Set();
@@ -70,13 +78,14 @@ root.isConnected = true;
 root._rect = { ...rootRect };
 root.style.setProperty('--dsh-pet-size', '462px');
 root.style.setProperty('--dsh-pet-font-bubble', '21px');
+let currentRoot = root;
 
 const body = makeEl('body');
 body.isConnected = true;
 const doc = {
   body,
   createElement: (t) => makeEl(t),
-  querySelector: (sel) => (sel === '.dsh-pet-root' ? root : null),
+  querySelector: (sel) => (sel === '.dsh-pet-root' ? currentRoot : null),
 };
 
 // ---- 假时钟 + rAF ----
@@ -176,6 +185,59 @@ api.showWhisperSubtitle('没有配图', 5000);
 const plainBubble = host.children[0];
 check('no img without image', plainBubble.children.length === 0, `children=${plainBubble.children.length}`);
 check('no has-img without image', !plainBubble.classList.contains('has-img'));
+
+// Count each inline style assignment during one second at 60 Hz, after mounting.
+const fractionalRect = { left: 1234.5678, top: 129.375, width: 321.125, height: 420.875 };
+root._rect = { ...fractionalRect };
+tick();
+const writes = host.style.writes;
+writes.length = 0;
+for (let frame = 0; frame < 60; frame++) {
+  advance(1000 / 60);
+  tick();
+}
+check('no style writes in a stationary second at 60 Hz', writes.length === 0, `${writes.length} writes/s`);
+
+writes.length = 0;
+for (let frame = 0; frame < 60; frame++) {
+  const jitter = frame % 2 === 0 ? 0.49 : -0.49;
+  for (const key of Object.keys(fractionalRect)) root._rect[key] = fractionalRect[key] + jitter;
+  advance(1000 / 60);
+  tick();
+}
+check('no style writes at up to 0.5px of bounding-box jitter', writes.length === 0, `${writes.length} writes/s`);
+
+writes.length = 0;
+root._rect = { ...fractionalRect, left: fractionalRect.left + 0.3 };
+tick();
+root._rect.left = fractionalRect.left + 0.6;
+tick();
+check('subpixel motion accumulates against the last applied position', writes.join() === 'left' &&
+  host.style.left === `${root._rect.left}px`, `writes=${writes.join()}`);
+
+writes.length = 0;
+root._rect.left += 12;
+root._rect.top += 8;
+tick();
+check('drag writes only changed axes on the next frame', writes.join() === 'left,top' &&
+  host.style.left === `${root._rect.left}px` && host.style.top === `${root._rect.top}px`, `writes=${writes.join()}`);
+
+writes.length = 0;
+root._rect.width += 10;
+tick();
+check('a resize with unchanged CSS variables writes only width', writes.join() === 'width', `writes=${writes.join()}`);
+
+const replacement = makeEl('div');
+replacement.isConnected = true;
+replacement._rect = { ...root._rect };
+replacement.style.setProperty('--dsh-pet-size', '400px');
+replacement.style.setProperty('--dsh-pet-font-bubble', '21px');
+root.isConnected = false;
+currentRoot = replacement;
+writes.length = 0;
+tick();
+check('a replacement root refreshes changed variables with the same geometry', writes.join() === '--dsh-pet-size' &&
+  host.style.getPropertyValue('--dsh-pet-size') === '400px', `writes=${writes.join()}`);
 
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} passed`);
