@@ -1,4 +1,5 @@
-const { Readable } = require('node:stream');
+const LARGE_MEDIA_BYTES = 8 * 1024 * 1024;
+const LARGE_MEDIA_CHUNK_BYTES = 16 * 1024;
 
 // Match the host HTTP single-range contract in lib/index.js.
 function parseRangeHeader(header, size) {
@@ -19,6 +20,25 @@ function parseRangeHeader(header, size) {
   if (!Number.isFinite(start) || !Number.isFinite(end)) return undefined;
   if (start >= size || end < start) return { invalid: true };
   return { start, end: Math.min(end, size - 1) };
+}
+
+function responseBody(stream) {
+  const chunks = stream[Symbol.asyncIterator]();
+  let cancelled = false;
+  // Readable.toWeb copies every Buffer in this runtime. Forward the file stream's
+  // own chunks on demand and destroy it when Electron cancels the response body.
+  return new ReadableStream({
+    async pull(controller) {
+      const { done, value } = await chunks.next();
+      if (cancelled) return;
+      if (done) controller.close();
+      else controller.enqueue(value);
+    },
+    cancel() {
+      cancelled = true;
+      stream.destroy();
+    },
+  }, { highWaterMark: 0 });
 }
 
 async function mediaResponse(file, requestHeaders, responseHeaders, { open, Response }) {
@@ -42,16 +62,17 @@ async function mediaResponse(file, requestHeaders, responseHeaders, { open, Resp
       return new Response(null, { status: 304, headers });
     }
     if (contentType) headers['content-type'] = contentType;
+    const length = range ? range.end - range.start + 1 : size;
     headers['accept-ranges'] = 'bytes';
-    headers['content-length'] = String(range ? range.end - range.start + 1 : size);
+    headers['content-length'] = String(length);
     if (range) headers['content-range'] = `bytes ${range.start}-${range.end}/${size}`;
 
-    stream = handle.createReadStream(range);
+    // Keep the default read size for normal animations. Smaller chunks cap the
+    // measured main-process RSS growth while delivering large media responses.
+    const options = length >= LARGE_MEDIA_BYTES ? { ...range, highWaterMark: LARGE_MEDIA_CHUNK_BYTES } : range;
+    stream = handle.createReadStream(options);
     handle = undefined; // The stream owns the handle from this point.
-    // The scheme request's signal may stay live after a renderer abort. Web body
-    // cancellation reaches this adapter, which destroys the Node stream.
-    const body = Readable.toWeb(stream, { strategy: { highWaterMark: 0 } });
-    return new Response(body, { status: range ? 206 : 200, headers });
+    return new Response(responseBody(stream), { status: range ? 206 : 200, headers });
   } catch (error) {
     stream?.destroy();
     throw error;

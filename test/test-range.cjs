@@ -15,7 +15,7 @@ function startProbe(options = {}) {
 
 function observeStream(probe, stream) {
   probe.streams.push(stream);
-  if (probe.failOnRead) stream.once("resume", () => stream.destroy(new Error("injected read error")));
+  if (probe.failOnRead) stream._read = () => stream.destroy(new Error("injected read error"));
   // Keep the real file stream open without sending a body until the client sees the headers.
   if (probe.blockReads) stream._read = () => {};
   return stream;
