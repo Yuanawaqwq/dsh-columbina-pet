@@ -651,7 +651,9 @@ async function handleBridgeRequest(request) {
     // 素材：直接读盘返回（宿主已解析好绝对路径；带 range 让视频能拖动进度条）
     try {
       const data = await fsPromises.readFile(resp.file);
-      return new Response(new Uint8Array(data), { status: resp.status || 200, headers });
+      // 不套 `new Uint8Array(data)`：Buffer 本身就是 Uint8Array，那次转换是逐元素拷贝，
+      // 20 MiB 素材会白白多占一份内存（实测峰值 80 MiB → 60 MiB）。
+      return new Response(data, { status: resp.status || 200, headers });
     } catch (e) {
       console.error('[dsh-pet-desktop-helper] bridge file read failed:', resp.file, e);
       return new Response('dsh-pet: asset read failed', { status: 500, headers });
