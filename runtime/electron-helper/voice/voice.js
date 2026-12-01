@@ -391,6 +391,8 @@
   var lastText = '';
   var lastAt = 0;
   var ownBubbleText = '';   // 自己弹的气泡文字（避免被气泡监听当成对话回复再念一遍）
+  var ownBubbleTake = 0;    // 这一口气泡的号：同一句话被重播时，靠号区分谁才是当前这句
+  var bubbleTakeSeq = 0;
 
   var lineLockUntil = 0;   // 正在念一句整句/原声台词时，别的通路别插嘴
   function lineLocked() { return Date.now() < lineLockUntil; }
@@ -422,23 +424,46 @@
     return mutedPref ? 0 : volumePref;
   }
 
-  function playClip(clip) {
+  function playClip(clip, onStart, onEnd) {
     return new Promise(function (resolve) {
       var audio = new Audio(CLIP_BASE + clip.id + '.ogg');
       audio.volume = effectiveVolume();
       var token = ++playToken;
       current = audio;
       speaking = true;
-      var done = function () {
+      var settled = false;
+      var done = function (why) {
+        if (settled) return;
+        settled = true;
         if (token === playToken) {
           speaking = false;
           current = null;
         }
+        if (typeof onEnd === 'function') {
+          try { onEnd(why || ''); } catch (e) { /* 收尾失败不影响下一段 */ }
+        }
         resolve();
       };
-      audio.addEventListener('ended', done, { once: true });
-      audio.addEventListener('error', done, { once: true });
-      audio.addEventListener('pause', done, { once: true });
+      /* 真正出声才算开始：play() 到 playing 之间实测有 ~180ms 的差，
+         入队与 loadedmetadata 都可能更早，字幕要贴住这一段。 */
+      if (typeof onStart === 'function') {
+        audio.addEventListener('playing', function () {
+          if (token !== playToken) return;
+          try { onStart(); } catch (e) { /* ignore */ }
+        }, { once: true });
+      }
+      audio.addEventListener('ended', function () { done('ended'); }, { once: true });
+      audio.addEventListener('error', function () { done('error'); }, { once: true });
+      /* 自然播完时 Chromium 先发 pause 再发 ended（实测同刻、pause 在前）。
+         这一下要按「播完」结算，否则末段的阅读余量会被当成取消立刻收掉。
+         实测（pause 派发那一刻读属性）：ended 已经是 true、currentTime == duration，
+         所以主判据只用 audio.ended；后面 5ms 那条只是兜底，
+         免得把「结束前 50ms 的手动暂停」也误判成播完。 */
+      audio.addEventListener('pause', function () {
+        var natural = audio.ended === true
+          || (isFinite(audio.duration) && audio.duration > 0 && audio.currentTime >= audio.duration - 0.005);
+        done(natural ? 'ended' : 'pause');
+      }, { once: true });
       var p = audio.play();
       if (p && typeof p.catch === 'function') {
         p.catch(function (error) {
@@ -505,7 +530,12 @@
         var token = ++playToken;
         current = audio;
         speaking = true;
-        var done = function () {
+        var settled = false;
+        var take = 0;
+        var subsStarted = false;
+        var finish = function () {
+          if (settled) return;
+          settled = true;
           if (token === playToken) {
             speaking = false;
             current = null;
@@ -513,17 +543,12 @@
           clearFileTimers();
           resolve();
         };
-        audio.addEventListener('ended', done, { once: true });
-        audio.addEventListener('error', function () {
-          // 官方原声取不到（外置目录缺失/未下载/路由 404）：标记一次，后续回退包内切片，
-          // 至少不会出现「气泡在、嘴巴在动、就是没声音」。
-          officialUnavailable = true;
-          console.warn('[columbina-voice] 官方原声加载失败，回退切片：' + (OFFICIAL_BASE + file));
-          done();
-        }, { once: true });
-        audio.addEventListener('pause', done, { once: true });
-
-        if (withBubble !== false) {
+        /* 字幕从「真正开始出声」起算：排在队列里那一下可能还没轮到这一句，
+           按入队时刻排定时器会让这一句的字幕提前盖到上一句头上。 */
+        var startSubs = function () {
+          if (subsStarted) return;
+          subsStarted = true;
+          if (withBubble === false || token !== playToken) return;
           var weights = segs.map(function (seg) { return Math.max(1, normChars(seg[1])); });
           var total = weights.reduce(function (a, b) { return a + b; }, 0) || 1;
           var durMs = audioDur * 1000;
@@ -534,17 +559,38 @@
             acc += weights[i];
             var timer = setTimeout(function () {
               if (token !== playToken) return;
-              showBubble(seg[1], Math.max(1800, Math.round(lenMs) + 800), true);
+              take = showBubble(seg[1], Math.max(1800, Math.round(lenMs) + 800), true) ? ownBubbleTake : 0;
             }, Math.round(startMs));
             fileTimers.push(timer);
           });
-        }
+        };
+        audio.addEventListener('playing', startSubs, { once: true });
+        audio.addEventListener('ended', function () {
+          /* 原声一句一个文件：ended 就是这一句念完了，气泡再陪一会儿再收。 */
+          holdBubbleTail(take);
+          finish();
+        }, { once: true });
+        audio.addEventListener('error', function () {
+          // 官方原声取不到（外置目录缺失/未下载/路由 404）：标记一次，后续回退包内切片，
+          // 至少不会出现「气泡在、嘴巴在动、就是没声音」。
+          officialUnavailable = true;
+          console.warn('[columbina-voice] 官方原声加载失败，回退切片：' + (OFFICIAL_BASE + file));
+          finish();
+        }, { once: true });
+        audio.addEventListener('pause', function () {
+          /* 自然播完的 pause 后面紧跟 ended，交给 ended 收尾（留阅读余量）；
+             真取消（用户按停、切显示模式）立刻收掉自己那口气泡。 */
+          var natural = audio.ended === true
+            || (isFinite(audio.duration) && audio.duration > 0 && audio.currentTime >= audio.duration - 0.005);
+          if (!natural) endOwnBubble(take);
+          finish();
+        }, { once: true });
 
         var p = audio.play();
         if (p && typeof p.catch === 'function') {
           p.catch(function (error) {
             console.warn('[columbina-voice] 官方原声播放失败：' + file, error && error.message ? error.message : error);
-            done();
+            finish();
           });
         }
       });
@@ -552,11 +598,6 @@
     return line;
   }
 
-  /**
-   * 念一整句：几段切片连着放。
-   * 有 segments 时**逐段换字幕**（字幕始终只显示正在念的那一小段，长台词也不会撑爆气泡）；
-   * 没有 segments 就退回「整句一次显示」。
-   */
   function playLine(line, withBubble, shouldSpeak) {
     if (!line) return null;
     if (!officialUnavailable && (lineFileOf(line, voiceLang) || lineFileOf(line, 'zh'))) return playFileLine(line, withBubble);
@@ -578,18 +619,28 @@
          （天气在这期间被重新定位顶掉就是这样），所以进队列时再问一次。 */
       if (typeof shouldSpeak === 'function' && !shouldSpeak()) return null;
       if (!segments) {
-        if (withBubble !== false) showBubble(lineTextOf(line, 'zh'), Math.max(2400, Math.round((line.d && line.d.zh || 0) * 1000) + 700));
-        return line.ids.reduce(function (chain, id) {
+        var wholeText = lineTextOf(line, 'zh');
+        var wholeMs = Math.max(2400, Math.round((line.d && line.d.zh || 0) * 1000) + 700);
+        var wholeIds = line.ids || [];
+        var wholeTake = 0;
+        return wholeIds.reduce(function (chain, id, i) {
           return chain.then(function () {
             var clip = byId.get(id);
             if (!clip) return null;
             recent.push(id);
             if (recent.length > RECENT_MAX) recent.shift();
-            return playClip(clip);
+            var onStart = (i === 0 && withBubble !== false && wholeText) ? function () {
+              wholeTake = showBubble(wholeText, wholeMs) ? ownBubbleTake : 0;
+            } : null;
+            var onEnd = (i === wholeIds.length - 1)
+              ? function (why) { if (why === 'ended') holdBubbleTail(wholeTake); else endOwnBubble(wholeTake); }
+              : null;
+            return playClip(clip, onStart, onEnd);
           });
         }, Promise.resolve());
       }
-      return segments.reduce(function (chain, seg) {
+      var segCount = segments.length;
+      return segments.reduce(function (chain, seg, segIndex) {
         return chain.then(function () {
           if (typeof shouldSpeak === 'function' && !shouldSpeak()) return null;
           var ids = seg[0] || [];
@@ -599,17 +650,23 @@
             var c = byId.get(ids[i]);
             if (c) secs += c.duration || 0;
           }
-          if (withBubble !== false && text) {
-            // 停留时间按「这段音频 + 一点余量」算，最短 2.2s，保证够读完
-            showBubble(text, Math.max(2200, Math.round(secs * 1000) + 900), true);
-          }
-          return ids.reduce(function (chain2, id) {
+          /* 停留时间按「这段音频 + 一点余量」算，最短 2.2s，保证够读完；
+             收尾不看定时器——最后一段最后一个切片真的 ended 了才收整句。 */
+          var holdMs = Math.max(2200, Math.round(secs * 1000) + 900);
+          var take = 0;
+          return ids.reduce(function (chain2, id, i) {
             return chain2.then(function () {
               var clip = byId.get(id);
               if (!clip) return null;
               recent.push(id);
               if (recent.length > RECENT_MAX) recent.shift();
-              return playClip(clip);
+              var onStart = (i === 0 && withBubble !== false && text) ? function () {
+                take = showBubble(text, holdMs, true) ? ownBubbleTake : 0;
+              } : null;
+              var onEnd = (i === ids.length - 1 && segIndex === segCount - 1)
+                ? function (why) { if (why === 'ended') holdBubbleTail(take); else endOwnBubble(take); }
+                : null;
+              return playClip(clip, onStart, onEnd);
             });
           }, Promise.resolve());
         });
@@ -717,6 +774,7 @@
     try {
       sprite.showWhisper(text, '', '', ms || 6000, anim);
       ownBubbleText = text;
+      ownBubbleTake = ++bubbleTakeSeq;
       return true;
     } catch (e) {
       // 动画那条路出岔子（缺素材/池子坏了）就退回纯气泡，字幕不能丢
@@ -724,12 +782,36 @@
       try {
         sprite.showWhisper(text, '', '', ms || 6000, false);
         ownBubbleText = text;
+        ownBubbleTake = ++bubbleTakeSeq;
         return true;
       } catch (e2) {
         console.warn('[columbina-voice] 纯气泡也失败', e2);
         return false;
       }
     }
+  }
+
+  /**
+   * 播完了把「我这口气泡」收掉。
+   * 只认自己的号：同一句话被重播时，旧音频的 ended/pause 回调不许把新气泡收走
+   * （文本完全相同也分得开）。自然结束、取消、失败三条路各自只结算一次。
+   */
+  function endOwnBubble(take, text) {
+    if (!take || take !== ownBubbleTake) return false;
+    if (text && ownBubbleText !== text) return false;
+    return retractBubble();
+  }
+
+  /* 末段阅读余量：最后一片自然播完后，气泡再多停这么久才收。
+     队列照常往前走（下一句该开口就开口，take 会变），到点时再认一次号，
+     所以这句被重播/被顶掉时，旧尾巴收不到新气泡。取消与失败不享这笔余量。 */
+  var BUBBLE_TAIL_MS = 900;
+  function holdBubbleTail(take, ms) {
+    if (!take || take !== ownBubbleTake) return false;
+    var tail = typeof ms === 'number' && ms >= 0 ? ms : BUBBLE_TAIL_MS;
+    if (tail <= 0) return endOwnBubble(take);
+    setTimeout(function () { endOwnBubble(take); }, tail);
+    return true;
   }
 
   /**

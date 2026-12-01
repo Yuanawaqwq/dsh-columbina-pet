@@ -147,9 +147,12 @@ tick();
 check('follows resize width', host.style.width === '320px', `width=${host.style.width}`);
 check('refreshes size var on resize', host.style.getPropertyValue('--dsh-pet-size') === '320px');
 
-// 4. 续命：同一句 → 接上；换了句 → 不接
-check('extend same text', api.extendWhisperSubtitle('今晚的月亮真好看', 7300) === true);
-check('extend other text rejected', api.extendWhisperSubtitle('另一句完全不同的台词', 7300) === false);
+// 4. 续命：认「这一口气泡的号」——同一口气泡能续，别的号续不上
+const liveTake = sub.__take;
+check('extend same take', Number.isFinite(liveTake) && liveTake > 0, `take=${liveTake}`);
+check('extend same take accepted', api.extendWhisperSubtitle(liveTake, 7300) === true);
+check('extend other take rejected', api.extendWhisperSubtitle(liveTake + 1, 7300) === false);
+check('extend without take rejected', api.extendWhisperSubtitle(0, 7300) === false);
 
 // 5. 到点自动淡出 + 停掉跟随循环
 advance(7400);
@@ -162,7 +165,7 @@ check('follow loop stopped after fade', rafs.size === 0, `pending raf=${rafBefor
 api.showWhisperSubtitle('长句子测试', 3000);
 advance(3100);
 check('faded before extend', !sub.classList.contains('is-on'));
-api.extendWhisperSubtitle('长句子测试', 6000);
+api.extendWhisperSubtitle(sub.__take, 6000);
 check('extend resurrects same line', sub.classList.contains('is-on'));
 advance(6100);
 check('second fade works', !sub.classList.contains('is-on'));

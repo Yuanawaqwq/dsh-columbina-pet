@@ -181,6 +181,43 @@ a3.paused = true;
 advance(1600);
 check('unknown duration fades after playback stops', !sub().classList.contains('is-on'));
 
+// 7. 同一句立刻重播：旧音频的 ended/pause 不许收掉新气泡（认号不认字）
+const repeatText = '同一句话重播测试';
+api.showWhisperSubtitle(repeatText, 3600);
+const oldTake = sub().__take;
+const aOld = makeAudio();
+aOld.paused = false;
+aOld.duration = 5;
+api.trackWhisperSubtitleAudio(aOld, repeatText, oldTake);
+api.showWhisperSubtitle(repeatText, 9000);        // 同一句再弹一次，领一个新号
+const newTake = sub().__take;
+check('replay takes a new number', newTake > oldTake, `old=${oldTake} new=${newTake}`);
+aOld.paused = true;
+aOld.ended = true;
+aOld.fire('pause');
+check('old pause does not hide the replay', sub().classList.contains('is-on'));
+aOld.fire('ended');
+check('old ended does not hide the replay', sub().classList.contains('is-on'));
+
+// 8. 开口事件：真正开始出声才把字幕点亮（入队与 loadedmetadata 都可能更早）
+const aNew = makeAudio();
+aNew.duration = 9;
+api.trackWhisperSubtitleAudio(aNew, repeatText, newTake);
+api.hideWhisperSubtitle();
+check('hidden before playing', !sub().classList.contains('is-on'));
+aNew.paused = false;
+aNew.fire('playing');
+check('playing re-shows the bubble', sub().classList.contains('is-on'));
+
+// 9. 收尾只结算一次：pause 紧跟 ended 不会把下一句误伤
+aNew.paused = true;
+aNew.ended = true;
+aNew.fire('pause');
+check('pause alone settles (hides own bubble)', !sub().classList.contains('is-on'));
+api.showWhisperSubtitle('下一句新台词', 9000);
+aNew.fire('ended');
+check('settled track ignores the following ended', sub().classList.contains('is-on') && sub().textContent === '下一句新台词');
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} passed`);
 if (failed.length) process.exit(1);
