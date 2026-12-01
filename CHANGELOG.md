@@ -7,8 +7,10 @@
 - **播放：气泡按真实播放生命周期收发**：`playClip` / `playFileLine` 区分 `ended` / `pause` / 超时；字幕从 `playing` 才点亮；`showBubble` 领号（`ownBubbleTake` / `bubbleTakeSeq`），`endOwnBubble(take)` 只收自己那一条，`holdBubbleTail(take, 900)` 自然结束后留 900 ms；取消立刻收，不等音频跑完。
 - **播放看门狗**：`armPlaybackWatchdog(audio, onTimeout)`——启动预算 10 s（一直没 `playing` 才算起不来）、停滞阈值 5 s（`currentTime` 不推进才算卡死）、tick 间隔 > 3 s 视为从挂起恢复并重置观察窗；超时复用 `settled` 闸一次结算，`disarm` 幂等。超时后迟到的 `playing` / `ended` / `pause` / `error` 全部先过 `settled`（原声晚到的报错也不再一票否决官方原声）。
 - **网页端：切显示模式摘掉碎碎念浮层**：浮层挂在 `document.body`，不随 React 组件卸载；新增 `clearWhisperSubtitleOverlay()`，在 `PetCard` 卸载时显式摘除、清定时器、停跟随。
+- **网页设置：模型下拉改挂 `document.body`**（`lib/client.js`）：`ModelPicker` 的面板改用 `createPortal` 渲染到 `document.body`，按视口坐标定位，不再被设置面板的滚动容器裁剪或推到窗口右缘；同时补上 `makePetConfigSection` 调用点的 `createPortal` 注入（此前 `rt` 缺这一项，portal 静默退回内联渲染，面板仍会被裁、点空白即关，表现为「一闪而过」）。回归测试补 4 条断言（DOM 守卫、`body` 判空、首开聚焦、重新打开重置），`test-web-parity.cjs` 共 63 条。
+- **天气：同轮预报只跑一趟**：右键重新定位等 IP 期间，旧数据重试起的在途预报绑定该轮定位代次；右键拿到坐标后的预热直接复用它，不再另发一趟上海。后发请求抢走 `weatherGen`、先到的成功结果写不回缓存的问题由此收口（`⑳`）。合流前再核对在途请求实际取数的坐标与已落地的坐标——旧坐标在途、IP 已经换城时，不再把旧城预报递出去（`㉑`）。普通刷新在强制定位等 IP 时也算「在等强制定位」，两次刷新不再各发一趟（`㉒`）；新请求接管槽位时清空上一趟留下的坐标，旧坐标不会被算到新请求头上（`㉓`）。
 - **输入法回车不发送**：`isImeComposing(e)`（`isComposing` / `keyCode === 229`）接入网页聊天、模型搜索与桌面聊天三处 keydown；上屏回车只确认候选词。
-- **测试**：18 文件 / **637 断言**全绿；新增 `test/test-playback-lifecycle.cjs`（88 条：气泡认号、末片余量、取消即收、看门狗 5.0–5.7 与迟到事件封口）。
+- **测试**：19 文件 / **722 断言**全绿；新增 `test/test-playback-lifecycle.cjs`（104 条：气泡认号、末片余量、取消即收、看门狗 5.0–5.7 与迟到事件封口）；模型下拉、DOM 守卫、重新打开聚焦与天气合流补 16 条断言（`test-web-parity.cjs` 63 条）。
 - **性能（本轮一并收口）**：`PUT /config` 用同一次用户层读取判断损坏，预检读取 2 → 1；网页字幕只在几何变化 > 0.5 px 时写样式，静止时每秒样式写入 240 → 0；HTTP 媒体分段 `stat` 与正文共用一个句柄，每个 `206` 打开句柄 2 → 1；桌面 bridge 补齐 `200/206/304/416` 与跨 scheme CORS，20 MiB 热读主进程峰值 RSS 增量中位数 59.27 → 5.51 MiB、首块 22.70 → 2.85 ms。
 
 - **保存配置**：`PUT /config` 根据同一次用户层读取判断文件是否损坏并保留原有字段，消除了两次预检读取之间的竞态。普通保存的预检读取 **2 → 1** 次。计入成功响应重读默认层和用户层各一次后，路由内的文件内容读取合计 **4 → 3** 次（无额外宠物配置的测试场景）。损坏配置需要 `409` 确认，确认后可通过 `?force=1` 重建。文件与请求体同时无效时，当前会先返回 `409`。
