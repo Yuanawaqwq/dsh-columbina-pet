@@ -116,6 +116,18 @@ const playClip = new Function(
 	check('pause + ended 只结算一次', ended === 1, `ended=${ended}`);
 	check('自然结束的 pause 按播完结算', reasons.length === 1 && reasons[0] === 'ended', JSON.stringify(reasons));
 
+	// 2a. 缓冲期作废：onStart 返回 false，实例停下来并只按 stale 结算一次
+	let staleEnded = 0;
+	const staleReasons = [];
+	const ps = playClip({ id: 'c0010', duration: 3 }, () => false, (why) => { staleEnded += 1; staleReasons.push(why); });
+	const as = created[created.length - 1];
+	as.fire('playing');
+	await ps;
+	check('切片开口前作废时实例被暂停', as.paused === true);
+	check('切片作废按 stale 结算一次', staleEnded === 1 && staleReasons[0] === 'stale', JSON.stringify(staleReasons));
+	await Promise.resolve();
+	check('作废后晚到的 pause 不重复结算', staleEnded === 1);
+
 	// 2. 取消：只有 pause（没有 ended）也要结算
 	let cancelEnded = 0;
 	const cancelReasons = [];
@@ -329,7 +341,7 @@ const playClip = new Function(
 	check('超时后迟到的 playing 不点字幕', lateStart === 0, `start=${lateStart}`);
 
 	// 5.7 原声入口：整套依赖注入，跑真实 playFileLine
-	const fStart = src.indexOf('  function playFileLine(line, withBubble) {');
+	const fStart = src.indexOf('  function playFileLine(line, withBubble, shouldSpeak) {');
 	const fEnd = src.indexOf('  function playLine(line, withBubble, shouldSpeak) {');
 	check('能切出 playFileLine', fStart >= 0 && fEnd > fStart);
 	const fileState = { bubbles: 0, tails: 0, closes: 0, last: null };
@@ -391,6 +403,25 @@ const playClip = new Function(
 	check('原声超时后迟到的 pause 不再收气泡', fileState.closes === 1, `closes=${fileState.closes}`);
 	fc.fire('error');
 	check('原声超时后迟到的 error 不否决官方原声', mkPlayFile.official() === false);
+
+	// 5.8 原声展示闸：轮到这一句时已经不要了，不开声、不排字幕、放行队列
+	wdNow = 5_300_000;
+	intervals.clear();
+	fileState.tails = 0; fileState.closes = 0;
+	const audioBefore = created.length;
+	mkPlayFile.play({ id: 'L4' }, true, () => false);
+	check('原声失效时进队列就放弃', created.length === audioBefore && mkPlayFile.timers() === 0,
+		`audio=${created.length} timers=${mkPlayFile.timers()}`);
+	await fileState.last;
+
+	let stillWanted = true;
+	mkPlayFile.play({ id: 'L5' }, true, () => stillWanted);
+	const fd = created[created.length - 1];
+	stillWanted = false;
+	fd.fire('playing');
+	check('原声开口瞬间失效则不排字幕', mkPlayFile.timers() === 0, `timers=${mkPlayFile.timers()}`);
+	await fileState.last;
+	check('原声开口瞬间失效也放行队列', true);
 
 	// ---------- 切出 endOwnBubble ----------
 	const eStart = src.indexOf('  function endOwnBubble(take, text) {');
@@ -461,7 +492,7 @@ const playClip = new Function(
 	check('旧号连定时器都不排', timers.length === timersBeforeStale, `timers=${timers.length} before=${timersBeforeStale}`);
 
 	// ---------- 结构：调用点接线 ----------
-	const playFile = src.slice(src.indexOf('  function playFileLine(line, withBubble) {'), src.indexOf('  function playLine(line, withBubble, shouldSpeak) {'));
+	const playFile = src.slice(src.indexOf('  function playFileLine(line, withBubble, shouldSpeak) {'), src.indexOf('  function playLine(line, withBubble, shouldSpeak) {'));
 	check('原声用 playing 起字幕', /audio\.addEventListener\('playing', startSubs, \{ once: true \}\);/.test(playFile));
 	check('原声 ended 后留阅读余量', /holdBubbleTail\(take\);/.test(playFile));
 	check('原声的自然结束不立刻收', !/ended', function \(\) \{\n          \/\* 原声一句一个文件：ended 就是这一句念完了，气泡再陪一会儿再收 \*\/\n          endOwnBubble\(take\);/.test(playFile));
@@ -485,6 +516,11 @@ const playClip = new Function(
 	check('切片入口先过 settled 闸', /if \(settled\) return;\n          if \(token !== playToken\) return;/.test(src));
 	check('原声入口先过 settled 闸', /if \(subsStarted \|\| settled\) return;/.test(src));
 	check('原声终态先过 settled 再留尾巴', /if \(settled\) return;\n          holdBubbleTail\(take\);/.test(src));
+	check('原声入口也带展示闸', /if \(typeof shouldSpeak === 'function' && !shouldSpeak\(\)\) return null;\n      stopAudio\(\);/.test(playFile));
+	check('原声首片开口前验展示号', /if \(typeof shouldSpeak === 'function' && !shouldSpeak\(\)\) \{\n            finish\(\);/.test(playFile));
+	check('切片每片起播前都验展示号', (playLineBody.match(/if \(typeof shouldSpeak === 'function' && !shouldSpeak\(\)\) return null;/g) || []).length === 4);
+	check('切片字幕回调也验展示号', (playLineBody.match(/if \(typeof shouldSpeak === 'function' && !shouldSpeak\(\)\) return false;/g) || []).length === 2);
+	check('字幕回调作废时让 playClip 停掉实例', /var proceed = true;\n          try \{ proceed = onStart\(\); \}/.test(src) && /if \(proceed === false\) \{\n            done\('stale'\);/.test(src));
 
 	clearTimeout(safety);
 	const failed = results.filter((r) => !r.ok);

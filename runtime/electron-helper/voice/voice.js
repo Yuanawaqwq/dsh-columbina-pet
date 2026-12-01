@@ -518,7 +518,14 @@
              起气泡。看门狗只拦队列，拦不住实例自己迟到的事件。 */
           if (settled) return;
           if (token !== playToken) return;
-          try { onStart(); } catch (e) { /* ignore */ }
+          var proceed = true;
+          try { proceed = onStart(); } catch (e) { /* ignore */ }
+          /* onStart 返回 false：这一句在缓冲期被顶掉（比如天气重新定位）。
+             声音已经起来了，光跳过字幕不够——按作废结算并立刻停，别再往下念。 */
+          if (proceed === false) {
+            done('stale');
+            try { audio.pause(); } catch (e) { /* ignore */ }
+          }
         }, { once: true });
       }
       audio.addEventListener('ended', function () { done('ended'); }, { once: true });
@@ -586,7 +593,7 @@
    * 播官方原声文件（一句一个文件，音源完整、干净）。
    * 字幕按字数比例切成几段，随播放进度一段一段换，长台词也不会撑爆气泡。
    */
-  function playFileLine(line, withBubble) {
+  function playFileLine(line, withBubble, shouldSpeak) {
     var file = lineFileOf(line, voiceLang);
     if (!file) return null;
     if (speaking) stopAudio();          // 用户点了菜单项：立刻接管，不等上一句念完
@@ -597,6 +604,9 @@
     lastAt = Date.now();
     lockLine(audioDur * 1000 + 2600);
     enqueue(function () {
+      /* 排队可能排到很久之后：真正轮到这一句时，调用方「还该不该说」的判断可能已经变了
+         （天气在这期间被重新定位顶掉就是这样），所以进队列时再问一次。 */
+      if (typeof shouldSpeak === 'function' && !shouldSpeak()) return null;
       stopAudio();
       return new Promise(function (resolve) {
         var audio = new Audio(OFFICIAL_BASE + file);
@@ -625,6 +635,13 @@
         var startSubs = function () {
           if (subsStarted || settled) return;
           subsStarted = true;
+          /* 首片还在缓冲时被重新定位顶掉：别让这一句带着旧城市的字幕开口。
+             先结算放行队列，晚到的 ended/pause/error 由各自的幂等闸挡住。 */
+          if (typeof shouldSpeak === 'function' && !shouldSpeak()) {
+            finish();
+            try { audio.pause(); } catch (e) { /* ignore */ }
+            return;
+          }
           if (withBubble === false || token !== playToken) return;
           var weights = segs.map(function (seg) { return Math.max(1, normChars(seg[1])); });
           var total = weights.reduce(function (a, b) { return a + b; }, 0) || 1;
@@ -636,6 +653,9 @@
             acc += weights[i];
             var timer = setTimeout(function () {
               if (token !== playToken) return;
+              /* 这一句可能已经开口、排下了整串字幕；期间被重定位顶掉时，
+                 后面的定时器不能继续盖新气泡。 */
+              if (typeof shouldSpeak === 'function' && !shouldSpeak()) return;
               take = showBubble(seg[1], Math.max(1800, Math.round(lenMs) + 800), true) ? ownBubbleTake : 0;
             }, Math.round(startMs));
             fileTimers.push(timer);
@@ -690,7 +710,7 @@
 
   function playLine(line, withBubble, shouldSpeak) {
     if (!line) return null;
-    if (!officialUnavailable && (lineFileOf(line, voiceLang) || lineFileOf(line, 'zh'))) return playFileLine(line, withBubble);
+    if (!officialUnavailable && (lineFileOf(line, voiceLang) || lineFileOf(line, 'zh'))) return playFileLine(line, withBubble, shouldSpeak);
     if (speaking) stopAudio();          // 同上：用户意图优先
     var segments = Array.isArray(line.s && line.s.zh) && line.s.zh.length ? line.s.zh : null;
     lastText = lineTextOf(line, 'zh');
@@ -715,11 +735,15 @@
         var wholeTake = 0;
         return wholeIds.reduce(function (chain, id, i) {
           return chain.then(function () {
+            /* 整条分支只有一片，但排队和起播之间仍可能被顶掉：起播前再问一次。 */
+            if (typeof shouldSpeak === 'function' && !shouldSpeak()) return null;
             var clip = byId.get(id);
             if (!clip) return null;
             recent.push(id);
             if (recent.length > RECENT_MAX) recent.shift();
             var onStart = (i === 0 && withBubble !== false && wholeText) ? function () {
+              /* 返回 false 让 playClip 停掉已经起来的实例，不只是跳过字幕 */
+              if (typeof shouldSpeak === 'function' && !shouldSpeak()) return false;
               wholeTake = showBubble(wholeText, wholeMs) ? ownBubbleTake : 0;
             } : null;
             var onEnd = (i === wholeIds.length - 1)
@@ -746,11 +770,15 @@
           var take = 0;
           return ids.reduce(function (chain2, id, i) {
             return chain2.then(function () {
+              /* 同段下一片起播前再问一次：段头问过之后，展示号也可能在这几片之间失效。 */
+              if (typeof shouldSpeak === 'function' && !shouldSpeak()) return null;
               var clip = byId.get(id);
               if (!clip) return null;
               recent.push(id);
               if (recent.length > RECENT_MAX) recent.shift();
               var onStart = (i === 0 && withBubble !== false && text) ? function () {
+                /* 返回 false 让 playClip 停掉已经起来的实例，不只是跳过字幕 */
+                if (typeof shouldSpeak === 'function' && !shouldSpeak()) return false;
                 take = showBubble(text, holdMs, true) ? ownBubbleTake : 0;
               } : null;
               var onEnd = (i === ids.length - 1 && segIndex === segCount - 1)
@@ -1351,6 +1379,10 @@
   var weatherGeo = null;
   var weatherCache = null;
   var weatherPending = null;
+  var weatherPendingShow = 0;     // 挂着的那趟取数领的是哪个展示号
+  // 同一轮取数还没回来：后台刷新搭这一趟，别再另起一代把结果顶掉
+  var weatherInflight = null;
+  var weatherInflightForce = false;
   // 每次真的去问网络就 +1。晚到的回包（尤其地名反查）拿旧代次，一律不许写盘，
   // 否则「上海定位 + 广州反查」这种交错会把坐标和城市名写串（见 ownsWeatherGeo）。
   var weatherGen = 0;
@@ -1520,8 +1552,9 @@
         geo.cityZh = String(prev.cityZh);
       }
       // 这一趟定位期间又有人点了「重新定位」：它是旧的那一份，别把新坐标盖回旧城。
-      // 返回当前落地的坐标，让等它的调用方拿到最新的那一份。
-      if (gen !== geoGen) return savedGeo() || geo;
+      // 明确返回 null（取消），让调用方知道「这一趟没有可用的结果」——不能把这一趟
+      // 自己的坐标交出去：冷启动时没有旧坐标可退，旧坐标会被当成有效结果一路写盘。
+      if (gen !== geoGen) return null;
       weatherGeo = geo;
       writeStore(WEATHER_GEO_KEY, geo);
       return geo;
@@ -1529,14 +1562,27 @@
   }
 
   /** 取坐标：有旧坐标就先用、后台悄悄刷新；只有「重新定位」才愿意等网络，而且失败也退回旧坐标 */
+  var forceLocating = null;   // 进行中的「重新定位」：普通刷新先等它，别拿旧坐标另起一趟
   function locate(force) {
     var saved = savedGeo();
     if (force) {
-      return fetchGeo().catch(function (err) {
+      var p = fetchGeo().then(function (g) {
+        // 这一趟被更新的定位顶掉了：有旧坐标就用旧坐标，没有就报错，由调用方决定怎么开口。
+        if (g) return g;
+        if (saved) return saved;
+        throw new Error('geo superseded');
+      }).catch(function (err) {
         if (saved) return saved;
         throw err;
       });
+      forceLocating = p;
+      var done = function () { if (forceLocating === p) forceLocating = null; };
+      p.then(done, done);
+      return p;
     }
+    /* 用户刚点了「重新定位」，普通刷新（比如 8 秒后的旧数据重试）先等它：
+       否则手头这份旧坐标会先起一趟取数、把代次推上去，手动定位反而因为失号退回旧城。 */
+    if (forceLocating) return forceLocating;
     if (!saved) return fetchGeo();
     if (!geoFresh(saved)) fetchGeo().catch(function () { /* 后台刷新失败就继续用旧的 */ });
     return Promise.resolve(saved);
@@ -1551,10 +1597,12 @@
     return fetchJson(url, 7000).then(function (data) {
       var hit = data && data.results && data.results[0];
       if (hit && hit.name) {
-        geo.cityZh = String(hit.name);
         // 反查可能要 2 秒，回来时用户可能已经「重新定位」到另一座城了：
         // 这时候写盘会把新坐标打回旧城，顺带把新城的温度标上旧城名（串城）。
+        // 先验归属再改共享对象：同坐标的两趟取数共用一个 geo，晚到的旧反查
+        // 就算不写盘，也能把内存里的译名改回旧的。
         if (!ownsWeatherGeo(geo, gen)) return geo;
+        geo.cityZh = String(hit.name);
         // 通过校验也别整份写回旧对象：期间可能已经用同一坐标重新定位过，整份覆盖会把
         // 定位时间（at）退回旧值。把译名合并到「当前那条坐标记录」上再写。
         var curGeo = savedGeo();
@@ -1634,9 +1682,13 @@
     if (!opts.fresh && weatherCache && Date.now() - (weatherCache.at || 0) < WEATHER_TTL_MS) {
       return Promise.resolve(weatherCache);
     }
+    /* 同一轮取数还没回来：后台刷新（geo:false）搭上这一趟，别再另起一代——
+       否则手动重定位的成功预报会因为代次过期写不回去，缓存仍停在旧城。
+       只搭「手动重定位」那一趟；别的后台刷新各走各的，别互相等成一个环。 */
+    if (weatherInflight && weatherInflightForce && opts.geo !== true) return weatherInflight;
     var gen = ++weatherGen;
     var geoP = opts.geo ? locate(true) : locate(false);
-    return geoP.then(function (geo) {
+    var run = geoP.then(function (geo) {
       // 天气和中文地名并行发出：地名最多再等 1.5s，等不到就先按英文名把天气播出去
       var cityP = localizeCityWithin(geo, 2500, gen);
       var url = WEATHER_API +
@@ -1672,7 +1724,9 @@
         w.lat = Number(geo.lat);
         w.lon = Number(geo.lon);
         // 期间又发起过一次取数（比如用户连点了「重新定位」）：这一趟的天已经过时，别写盘盖掉新的
-        if (gen === weatherGen) {
+        /* 代次管「有没有更新的一次取数」，坐标管「这趟数据是不是现在这座城」：
+           右键重新定位先写坐标、后起取数的那段窗口里，旧城预报仍可能持着最新代次。 */
+        if (gen === weatherGen && (!weatherGeo || sameSpot(weatherGeo, geo))) {
           weatherCache = w;
           writeStore(WEATHER_CACHE_KEY, w);
         }
@@ -1689,6 +1743,16 @@
       }
       throw err;
     });
+    weatherInflight = run;
+    weatherInflightForce = opts.geo === true;
+    var doneInflight = function () {
+      if (weatherInflight === run) {
+        weatherInflight = null;
+        weatherInflightForce = false;
+      }
+    };
+    run.then(doneInflight, doneInflight);
+    return run;
   }
 
   function weatherWords() {
@@ -1772,7 +1836,9 @@
   /** 主流程：先垫一句「让我看看」，数据回来先上字幕，念完再让台词接上；两句都带自己的字幕 */
   function speakWeather(opts) {
     opts = opts || {};
-    if (weatherPending) return weatherPending;
+    /* 只在旧请求仍拥有展示号时合并：重新定位把号顶掉之后，
+       旧 Promise 不该再吞掉用户刚点出来的这次播报。 */
+    if (weatherPending && weatherDisplayOwned(weatherPendingShow)) return weatherPending;
     stopAudio();
     var startedAt = Date.now();
     var lang = normLang(subLang, 'zh');
@@ -1814,7 +1880,7 @@
           : '云有点厚，再等等…';
       showBubble(still, 9000, true);
     }, 4000);
-    weatherPending = readWeather({ fresh: manual, geo: opts.geo === true })
+    var pending = readWeather({ fresh: manual, geo: opts.geo === true })
       .then(function (w) {
         if (reassure) clearTimeout(reassure);
         // 这趟天已经被后来的播报/定位顶掉了：不写盘（那边由 weatherGen 管），也不许开口
@@ -1885,8 +1951,13 @@
         }, 20000);
         return null;
       });
-    weatherPending.then(function () { weatherPending = null; }, function () { weatherPending = null; });
-    return weatherPending;
+    weatherPending = pending;
+    weatherPendingShow = myShow;
+    var clearPending = function () {
+      if (weatherPending === pending) { weatherPending = null; weatherPendingShow = 0; }
+    };
+    pending.then(clearPending, clearPending);
+    return pending;
   }
 
   function buildWeatherBranch() {
@@ -4170,15 +4241,19 @@
               return undefined;
             }
             if (node && node.__columbinaWeather === 'relocate') {
-              bumpWeatherDisplay();
+              /* 这次重定位自己的展示号：定位和反查都可能慢到被下一次点击顶掉，
+                 回来开口之前先确认号还在（否则旧城市的「你在上海」会盖掉新的）。 */
+              var relocateShow = bumpWeatherDisplay();
               var rl = normLang(subLang, 'zh');
               showBubble(rl === 'ja' ? 'あなたがどこにいるのか、見てみるね…'
                 : rl === 'en' ? 'Let me see where you are…'
                   : '让我看看你在哪…', 15000, true);
               locate(true).then(localizeCity).then(function (geo) {
+                if (!weatherDisplayOwned(relocateShow)) return;
                 showBubble(weatherLocText({ city: geo.cityZh || geo.city }), 3600, true);
                 readWeather({ fresh: true, geo: false }).catch(function () { /* 后台预热失败就算了 */ });
               }).catch(function () {
+                if (!weatherDisplayOwned(relocateShow)) return;
                 showBubble(weatherFailText(), 3600, true);
               });
               return undefined;

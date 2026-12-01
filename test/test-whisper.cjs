@@ -253,7 +253,7 @@ check('a replacement root refreshes changed variables with the same geometry', w
 
 // 切显示模式 / 卸载时：浮层要立刻摘掉，不能留在页面上等它自己到点
 // 组件卸载清理里真的接上了它（切显示模式走的就是这条路径）
-const cleanupAt = src.indexOf('clearWhisperSubtitleOverlay();');
+const cleanupAt = src.indexOf('clearWhisperSubtitleOverlay(subtitleOwnerRef.current);');
 check('unmount cleanup calls the overlay clear', cleanupAt > 0 &&
   src.slice(Math.max(0, cleanupAt - 500), cleanupAt).indexOf('stopDwell();') >= 0);
 
@@ -265,6 +265,35 @@ api.showWhisperSubtitle('切到桌面端之后的新一句', 9000);
 advance(5000);
 check('the cleared timer does not hide the next line', body.children[0].children.length === 1 &&
   body.children[0].children[0].classList.contains('is-on'));
+
+
+// 9. 归属：两张宠物卡共用同一浮层时，A 卡卸载不能摘掉 B 卡正在显示的字幕
+const rootA = makeEl('div');
+rootA.isConnected = true;
+rootA._rect = { left: 1, top: 2, width: 100, height: 100 };
+rootA.style.setProperty('--dsh-pet-size', '100px');
+rootA.style.setProperty('--dsh-pet-font-bubble', '18px');
+const rootB = makeEl('div');
+rootB.isConnected = true;
+rootB._rect = { left: 700, top: 50, width: 300, height: 400 };
+rootB.style.setProperty('--dsh-pet-size', '300px');
+rootB.style.setProperty('--dsh-pet-font-bubble', '21px');
+const tokenA = {};
+const tokenB = {};
+api.showWhisperSubtitle('A 卡的字幕', 9000, void 0, void 0, void 0, tokenA, rootA);
+check('owner A drives box', host.style.left === '1px', `left=${host.style.left}`);
+api.showWhisperSubtitle('B 卡的字幕', 9000, void 0, void 0, void 0, tokenB, rootB);
+check('owner B takes over box', host.style.left === '700px', `left=${host.style.left}`);
+check('A unmount clear leaves B subtitle',
+  api.clearWhisperSubtitleOverlay(tokenA) === false &&
+  body.children[0].children.length === 1 &&
+  body.children[0].children[0].classList.contains('is-on'));
+check('A hide leaves B subtitle',
+  api.hideWhisperSubtitle(tokenA) === false &&
+  body.children[0].children[0].classList.contains('is-on'));
+rootA.isConnected = false;
+check('B unmount clear removes its own subtitle',
+  api.clearWhisperSubtitleOverlay(tokenB) === true && body.children[0].children.length === 0);
 
 const failed = results.filter((r) => !r.ok);
 require('./_done.cjs')(results.length - failed.length, failed.length);

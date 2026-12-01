@@ -1140,7 +1140,27 @@ const SEND_TIMEOUT_MS = 6e4;
  * 两个都判：compositionend 有时先于 keydown 到达，那时 isComposing 已经是 false。
  */
 function isImeComposing(e) {
-	return !!e && (e.isComposing === true || e.keyCode === 229);
+	const ev = e && e.nativeEvent ? e.nativeEvent : e;
+	return !!ev && (ev.isComposing === true || ev.keyCode === 229);
+}
+/** 韩语 Microsoft IME 会在同一次物理回车上补发第二个 keydown（key 是 Enter、keyCode 13、
+ *  isComposing 已经 false）。记下上屏那一下的物理键，补发那下直接吞掉；
+ *  标记要留到同一物理键的 keyup / 失焦（或按了别的键），不能吞一下就跑——
+ *  按住不放时 repeat=true 的 13 会再来一次，提前清标记就漏过去了。 */
+let imeEnterCode = "";
+function noteImeEnter(e) {
+	const ev = e && e.nativeEvent ? e.nativeEvent : e;
+	if (ev && (ev.key === "Enter" || ev.key === "Process") && ev.keyCode === 229) imeEnterCode = String(ev.code || "Enter");
+}
+function consumeImeEnterResend(e) {
+	const ev = e && e.nativeEvent ? e.nativeEvent : e;
+	const code = String(ev && ev.code ? ev.code : "");
+	if (imeEnterCode === "" || code !== imeEnterCode) return false;
+	/* 不清标记：同一物理键按住不放时，repeat 的 13 会再来一次 */
+	return true;
+}
+function clearImeEnter() {
+	imeEnterCode = "";
 }
 async function sendChat(baseUrl, text) {
 	const res = await fetch(baseUrl, {
@@ -1275,11 +1295,25 @@ function mountChatDialog(opts) {
 		});
 	};
 	input.addEventListener("keydown", (e) => {
-		if (e.key === "Enter" && !isImeComposing(e)) {
+		if (isImeComposing(e)) {
+			noteImeEnter(e);
+			return;
+		}
+		if (consumeImeEnterResend(e)) {
 			e.preventDefault();
+			return;
+		}
+		clearImeEnter();
+		if (e.key === "Enter") {
+			e.preventDefault();
+			/* 按住回车不放会连发一串 keydown：补发闸只管输入法那一下，
+			   这里显式忽略 repeat，别再连发消息。 */
+			if (e.repeat === true) return;
 			doSend();
 		}
 	});
+	input.addEventListener("keyup", clearImeEnter);
+	input.addEventListener("blur", clearImeEnter);
 	input.focus();
 	return {
 		el: root,

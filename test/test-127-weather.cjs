@@ -379,7 +379,7 @@ function buildPres({ city = 'Guangzhou', cached, holdGuangzhou = false, bridge =
     ok(cacheNow.temp === 16, '⑨ 温度必须是上海那份，不能被广州的 21℃ 覆盖（实际 ' + cacheNow.temp + '）');
     ok(/function ownsWeatherGeo\(geo, gen\)/.test(VOICE_SRC), '⑨ 有代次 + 坐标双重校验');
     ok(/if \(!ownsWeatherGeo\(geo, gen\)\) return geo;/.test(VOICE_SRC), '⑨ 地名写回前必须过校验');
-    ok(/if \(gen === weatherGen\) \{/.test(VOICE_SRC), '⑨ 天气写盘前也要比代次');
+    ok(/if \(gen === weatherGen && \(!weatherGeo \|\| sameSpot\(weatherGeo, geo\)\)\) \{/.test(VOICE_SRC), '⑨ 天气写盘前也要比代次和坐标');
   }
 
   // ⑩ 晚到的旧「定位」请求不能覆盖新坐标（fetchGeo 自己写盘，也要过代次）
@@ -406,7 +406,7 @@ function buildPres({ city = 'Guangzhou', cached, holdGuangzhou = false, bridge =
     fast.catch(() => {});
     const geoNow = JSON.parse(calls.store[GEO_KEY] || '{}');
     ok(geoNow.city === 'Shanghai', '⑩ 晚到的旧定位不能把坐标打回广州（实际 ' + geoNow.city + '）');
-    ok(/if \(gen !== geoGen\) return savedGeo\(\) \|\| geo;/.test(VOICE_SRC), '⑩ 定位写回要过代次校验');
+    ok(/if \(gen !== geoGen\) return null;/.test(VOICE_SRC), '⑩ 失效定位明确取消，不交出旧坐标');
   }
 
   // ⑪ 当前城市的反查，不能给「旧城那份预报」改归属
@@ -487,7 +487,7 @@ function buildPres({ city = 'Guangzhou', cached, holdGuangzhou = false, bridge =
     ok(/if \(!weatherDisplayOwned\(myShow\)\) return w;\n {10}\/\* 这句要排进语音队列/.test(body), '⑭ 排队前再认一次号');
     ok(/if \(!weatherDisplayOwned\(myShow\)\) return null;/.test(body), '⑭ 失败分支也要认号');
     ok(/bumpWeatherDisplay\(\);\n {6}readWeather\(\{ fresh: true, geo: true \}\)/.test(VOICE_SRC), '⑭ 面板「重新定位」要领号');
-    ok(/bumpWeatherDisplay\(\);\n {14}var rl = normLang/.test(VOICE_SRC), '⑭ 右键「重新定位」要领号');
+    ok(/var relocateShow = bumpWeatherDisplay\(\);\n {14}var rl = normLang/.test(VOICE_SRC), '⑭ 右键「重新定位」要领号');
     ok(/if \(force === 'geo'\) bumpWeatherDisplay\(\);/.test(VOICE_SRC), '⑭ 天气接口的 geo 模式要领号');
   }
 
@@ -545,6 +545,116 @@ function buildPres({ city = 'Guangzhou', cached, holdGuangzhou = false, bridge =
     await speech;
     ok(h.bubbles.join('|') === before.join('|'), '⑮ 被顶掉后不再揭晓');
     ok(h.spoken.length === 0, '⑮ 被顶掉后不再念台词');
+  }
+
+  // ⑯ 修复回归：旧展示号的 pending 不再吞掉新播报；写盘要核对坐标；右键重定位开口前验号
+  {
+    const h = buildPres({ holdGuangzhou: true });
+    const first = h.api.speakWeather({ manual: true });
+    await h.oldStarted;
+    h.api.bumpWeatherDisplay();                 // 用户重新定位，旧播报的号被顶掉
+    const located = await h.api.locate(true);   // 重定位同时把坐标换到上海
+    ok(located.city === 'Shanghai', '⑯ 新播报前定位已换到上海');
+    const second = h.api.speakWeather({ manual: true });
+    ok(second !== first, '⑯ 旧展示号的 pending 不再合并新播报');
+    h.releaseOld();
+    await PRES_FLUSH();
+    await h.clock.advance(5000);
+    await first;
+    await second;
+    ok(h.bubbles.join('|').indexOf('上海 / 16℃') >= 0, '⑯ 新播报照常开口（' + h.bubbles.join('|') + '）');
+  }
+  {
+    const h = buildPres({ holdGuangzhou: true });
+    const p = h.api.readWeather({ fresh: true });      // 用存档的广州坐标取数，预报挂住
+    await h.oldStarted;
+    const located = await h.api.locate(true);          // 右键重定位：坐标换上海，取数代次没变
+    ok(located.city === 'Shanghai', '⑯ 定位确实换到上海');
+    h.releaseOld();
+    await p;
+    let wrote = null;
+    try { wrote = h.storedWeather(); } catch (e) { wrote = null; }
+    ok(!wrote || wrote.city !== '广州', '⑯ 旧坐标的预报不许写成新鲜缓存（实际 ' + (wrote && wrote.city) + '）');
+  }
+  ok(/var relocateShow = bumpWeatherDisplay\(\);/.test(VOICE_SRC), '⑯ 右键重定位领自己的展示号');
+  ok(/if \(!weatherDisplayOwned\(relocateShow\)\) return;\n {16}showBubble\(weatherLocText\(/.test(VOICE_SRC), '⑯ 重定位成功开口前验号');
+  ok(/if \(!weatherDisplayOwned\(relocateShow\)\) return;\n {16}showBubble\(weatherFailText\(\)/.test(VOICE_SRC), '⑯ 重定位失败开口前也验号');
+  ok(/if \(gen === weatherGen && \(!weatherGeo \|\| sameSpot\(weatherGeo, geo\)\)\)/.test(VOICE_SRC), '⑯ 写盘同时核对坐标');
+
+  // ⑰ 修复回归：失效定位取消、手动定位期间普通刷新复用同一趟、内存坐标参与写回校验
+  {
+    let n = 0;
+    const { api } = build((url) => {
+      if (url.indexOf('ipwho.is') >= 0) {
+        n += 1;
+        if (n === 1) return new Promise((r) => setTimeout(() => r(geoData('Guangzhou', 23.1291, 113.2644)), 60));
+        return new Promise((r) => setTimeout(() => r(geoData('Shanghai', 31.2304, 121.4737)), 10));
+      }
+      return weatherData();
+    });
+    const slow = api.locate(true);                 // 冷启动：没有旧坐标可退
+    await WAIT();
+    const fast = await api.locate(true);
+    ok(fast.city === 'Shanghai', '⑰ 后点的定位拿上海');
+    let cancelled = false;
+    try { await slow; } catch (e) { cancelled = true; }
+    ok(cancelled, '⑰ 冷启动时失效定位明确取消，不把自己的坐标当结果交出去');
+  }
+  {
+    let geoCalls = 0;
+    const { api, calls } = build((url) => {
+      if (url.indexOf('ipwho.is') >= 0) {
+        geoCalls += 1;
+        return new Promise((r) => setTimeout(() => r(geoData('Shanghai', 31.2304, 121.4737)), 40));
+      }
+      if (url.indexOf('geocoding') >= 0) return Promise.resolve({ ok: true, json: () => Promise.resolve({ results: [] }) });
+      return weatherData();
+    });
+    seedGeo(calls, now - 30 * DAY);                // 旧坐标过期：普通刷新本来会拿它另起一趟
+    const forced = api.locate(true);
+    const normal = api.locate(false);
+    ok(geoCalls === 1, '⑰ 强制定位期间普通刷新复用它，不再另发（实际 ' + geoCalls + '）');
+    const pair = await Promise.all([forced, normal]);
+    ok(pair[0].city === 'Shanghai' && pair[1].city === 'Shanghai', '⑰ 普通刷新拿到手动定位的新坐标');
+  }
+  {
+    const gz = { city: 'Guangzhou', countryCode: 'CN', lat: 23.1291, lon: 113.2644 };
+    const { api, calls } = build((url) => {
+      if (url.indexOf('geocoding') >= 0) return Promise.resolve({ ok: true, json: () => Promise.resolve({ results: [{ name: '广州' }] }) });
+      return weatherData();
+    });
+    api.setGeo({ city: 'Shanghai', lat: 31.2304, lon: 121.4737 });
+    await api.localizeCity(gz);
+    ok(calls.store[api.K.geo] === undefined, '⑰ 内存坐标已换城时，旧坐标的反查不许写盘');
+  }
+
+  // ⑱ 修复回归：后台刷新搭上正在进行的强制定位；过期反查不许先改内存译名
+  {
+    let releaseWeather = null;
+    const { api, calls } = build((url) => {
+      if (url.indexOf('ipwho.is') >= 0) return Promise.resolve(geoData('Guangzhou', 23.1291, 113.2644));
+      if (url.indexOf('geocoding') >= 0) return Promise.resolve({ ok: true, json: () => Promise.resolve({ results: [] }) });
+      if (releaseWeather === null) return new Promise((r) => { releaseWeather = () => r(weatherData()); });
+      return Promise.resolve(weatherData());
+    });
+    const forced = api.readWeather({ fresh: true, geo: true });
+    await WAIT();
+    const bg = api.readWeather({ fresh: true });
+    ok(bg === forced, '⑱ 后台刷新搭上正在进行的强制定位，不另起一代');
+    releaseWeather();
+    const pair = await Promise.all([forced, bg]);
+    ok(pair[0] && pair[1] && pair[0].city === pair[1].city, '⑱ 两趟拿到同一份结果');
+    ok(calls.urls.filter((u) => u.url.indexOf('api.open-meteo') >= 0 && u.url.indexOf('geocoding') < 0).length === 1, '⑱ 只发一次天气请求');
+  }
+  {
+    const gz = { city: 'Guangzhou', countryCode: 'CN', lat: 23.1291, lon: 113.2644 };
+    const { api } = build((url) => url.indexOf('geocoding') >= 0
+      ? Promise.resolve({ ok: true, json: () => Promise.resolve({ results: [{ name: '广州' }] }) })
+      : weatherData());
+    api.setGeo({ city: 'Shanghai', lat: 31.2304, lon: 121.4737 });
+    await api.localizeCity(gz, 0);
+    ok(gz.cityZh === undefined, '⑱ 过期反查不许先改内存译名（实际 ' + gz.cityZh + '）');
+    ok(/if \(!ownsWeatherGeo\(geo, gen\)\) return geo;\n        geo\.cityZh = String\(hit\.name\);/.test(VOICE_SRC), '⑱ 反查写入顺序：先验归属再改译名');
   }
 
   deadline.disarm();

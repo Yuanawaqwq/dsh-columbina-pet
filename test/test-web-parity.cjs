@@ -97,32 +97,46 @@ check('桌面拖间隔不重建面板', /act === 'interval'/.test(voice) && voic
 
 // ---- 9. 输入法上屏时按回车是「确认候选词」，不是发送（对应上游 #248 / #272）----
 const shared = fs.readFileSync(path.join(root, 'runtime', 'electron-helper', 'shared-core.js'), 'utf8').replace(/\r\n/g, '\n');
-const IME_HELPER = /function isImeComposing\(e\) \{\s*\n\s*return !!e && \(e\.isComposing === true \|\| e\.keyCode === 229\);\s*\n\}/;
-check('网页端有输入法上屏判定', IME_HELPER.test(client));
+const IME_HELPER = /function isImeComposing\(e\) \{\s*\n\s*const ev = e && e\.nativeEvent \? e\.nativeEvent : e;\s*\n\s*return !!ev && \(ev\.isComposing === true \|\| ev\.keyCode === 229\);\s*\n\}/;
+check('网页端有输入法上屏判定（读 nativeEvent）', IME_HELPER.test(client));
 check('桌面端有同一份输入法上屏判定', IME_HELPER.test(shared));
-check('网页聊天回车避开上屏',
-	/if \(e\.key === "Enter" && !isImeComposing\(e\)\) \{\s*\n\s*e\.preventDefault\(\);\s*\n\s*doSend\(\);/.test(client));
-check('桌面聊天回车避开上屏',
-	/if \(e\.key === "Enter" && !isImeComposing\(e\)\) \{\s*\n\s*e\.preventDefault\(\);\s*\n\s*doSend\(\);/.test(shared));
-check('模型搜索框回车避开上屏', /else if \(e\.key === "Enter" && !isImeComposing\(e\)\) \{/.test(client));
-check('两端聊天回车处理逐字一致',
-	/if \(e\.key === "Enter" && !isImeComposing\(e\)\) \{\s*\n\s*e\.preventDefault\(\);\s*\n\s*doSend\(\);\s*\n\s*\}/.test(client) &&
-	/if \(e\.key === "Enter" && !isImeComposing\(e\)\) \{\s*\n\s*e\.preventDefault\(\);\s*\n\s*doSend\(\);\s*\n\s*\}/.test(shared));
-check('没有漏网的裸 Enter 发送',
-	(client.match(/e\.key === "Enter" && !isImeComposing\(e\)/g) || []).length === 2 &&
-	(shared.match(/e\.key === "Enter" && !isImeComposing\(e\)/g) || []).length === 1 &&
-	(client.match(/if \(e\.key === "Enter"\) \{/g) || []).length === 0 &&
-	(shared.match(/if \(e\.key === "Enter"\) \{/g) || []).length === 0);
+const CHAT_IME = new RegExp('input\\.addEventListener\\("keydown", \\(e\\) => \\{\\s*\\n\\t\\tif \\(isImeComposing\\(e\\)\\) \\{\\s*\\n\\t\\t\\tnoteImeEnter\\(e\\);');
+check('网页聊天回车先问输入法', CHAT_IME.test(client));
+check('桌面聊天回车先问输入法', CHAT_IME.test(shared));
+const RESEND = new RegExp('if \\(consumeImeEnterResend\\(e\\)\\) \\{\\s*\\n\\t\\t\\te\\.preventDefault\\(\\);\\s*\\n\\t\\t\\treturn;');
+check('两端都吞掉韩语 IME 的补发回车', RESEND.test(client) && RESEND.test(shared) &&
+	(client.match(/consumeImeEnterResend\(e\)/g) || []).length === 3 &&
+	(shared.match(/consumeImeEnterResend\(e\)/g) || []).length === 2);
+const CLEAR = new RegExp('input\\.addEventListener\\("keyup", clearImeEnter\\);\\s*\\n\\tinput\\.addEventListener\\("blur", clearImeEnter\\);');
+check('两端抬键 / 失焦都清掉补发标记', CLEAR.test(client) && CLEAR.test(shared));
+check('模型搜索框先问输入法再选模型',
+	/onKeyDown: \(e\) => \{\s*\n\t\t\t\tif \(isImeComposing\(e\)\) \{\s*\n\t\t\t\t\tnoteImeEnter\(e\);/.test(client) &&
+	/if \(consumeImeEnterResend\(e\)\) return;/.test(client));
+check('模型搜索框也挂抬键 / 失焦清理', /onKeyUp: clearImeEnter,\s*\n\t\t\tonBlur: clearImeEnter/.test(client));
 
-// 判定本身的行为：切出来当场跑，不只是看源码长相
+// 判定本身：切出来当场跑，不只是看源码长相
 const IME_START = client.indexOf('function isImeComposing(e) {');
-const IME_END = client.indexOf('\n}', IME_START) + 2;
-check('能切出输入法判定函数', IME_START >= 0 && IME_END > IME_START);
-const isImeComposing = new Function(client.slice(IME_START, IME_END) + '\nreturn isImeComposing;')();
-check('上屏中的回车被挡', isImeComposing({ key: 'Enter', isComposing: true }) === true);
-check('keyCode 229 也被挡（compositionend 早于 keydown）', isImeComposing({ key: 'Enter', keyCode: 229 }) === true);
-check('普通回车放行', isImeComposing({ key: 'Enter' }) === false);
-check('空事件不炸', isImeComposing(null) === false);
+const CLEAR_FN = client.indexOf('function clearImeEnter() {', IME_START);
+const IME_END = client.indexOf('\n}', CLEAR_FN) + 2;
+check('能切出输入法判定与补发逻辑', IME_START >= 0 && CLEAR_FN > IME_START && IME_END > CLEAR_FN);
+const IME = new Function(client.slice(IME_START, IME_END) +
+	'\nreturn { isImeComposing, noteImeEnter, consumeImeEnterResend, clearImeEnter };')();
+check('合成事件读 nativeEvent.isComposing', IME.isImeComposing({ nativeEvent: { key: 'Enter', isComposing: true } }) === true);
+check('合成事件读 nativeEvent.keyCode 229', IME.isImeComposing({ nativeEvent: { key: 'Enter', keyCode: 229 } }) === true);
+check('合成事件里普通回车放行', IME.isImeComposing({ nativeEvent: { key: 'Enter', keyCode: 13 } }) === false);
+check('普通事件仍然兼容', IME.isImeComposing({ key: 'Enter', keyCode: 229 }) === true);
+check('空事件不炸', IME.isImeComposing(null) === false);
+IME.noteImeEnter({ nativeEvent: { key: 'Process', keyCode: 229, code: 'Enter' } });
+check('同一次物理回车的补发被认出来',
+	IME.consumeImeEnterResend({ nativeEvent: { key: 'Enter', keyCode: 13, code: 'Enter' } }) === true);
+check('按住不放时 repeat 的补发仍被吞', IME.consumeImeEnterResend({ nativeEvent: { key: 'Enter', keyCode: 13, code: 'Enter', repeat: true } }) === true);
+check('补发闸没有提前清标记', IME.consumeImeEnterResend({ nativeEvent: { key: 'Enter', keyCode: 13, code: 'Enter' } }) === true);
+check('按住回车不连发（两端显式忽略 repeat）', (client.match(/if \(e\.repeat === true\) return;/g) || []).length === 2 && (shared.match(/if \(e\.repeat === true\) return;/g) || []).length === 1);
+IME.noteImeEnter({ nativeEvent: { key: 'Process', keyCode: 229, code: 'Enter' } });
+IME.clearImeEnter();
+check('抬键 / 失焦后不再吞', IME.consumeImeEnterResend({ nativeEvent: { key: 'Enter', keyCode: 13, code: 'Enter' } }) === false);
+IME.noteImeEnter({ nativeEvent: { key: 'Process', keyCode: 229, code: 'Enter' } });
+check('别的物理键不误吞', IME.consumeImeEnterResend({ nativeEvent: { key: 'Enter', keyCode: 13, code: 'NumpadEnter' } }) === false);
 
 const failed = results.filter((r) => !r.ok);
 require('./_done.cjs')(results.length - failed.length, failed.length);
