@@ -94,6 +94,36 @@ check('桌面面板重渲染留在原地', voice.includes('var keepScroll = targ
 check('桌面只有菜单点名才跳段', voice.includes("var panelJumpSection = false;") && voice.includes("panelJumpSection = true; renderPanel();"));
 check('桌面拖间隔不重建面板', /act === 'interval'/.test(voice) && voice.includes("document.getElementById('cv-int-val')"));
 
+
+// ---- 9. 输入法上屏时按回车是「确认候选词」，不是发送（对应上游 #248 / #272）----
+const shared = fs.readFileSync(path.join(root, 'runtime', 'electron-helper', 'shared-core.js'), 'utf8');
+const IME_HELPER = /function isImeComposing\(e\) \{\s*\n\s*return !!e && \(e\.isComposing === true \|\| e\.keyCode === 229\);\s*\n\}/;
+check('网页端有输入法上屏判定', IME_HELPER.test(client));
+check('桌面端有同一份输入法上屏判定', IME_HELPER.test(shared));
+check('网页聊天回车避开上屏',
+	/if \(e\.key === "Enter" && !isImeComposing\(e\)\) \{\s*\n\s*e\.preventDefault\(\);\s*\n\s*doSend\(\);/.test(client));
+check('桌面聊天回车避开上屏',
+	/if \(e\.key === "Enter" && !isImeComposing\(e\)\) \{\s*\n\s*e\.preventDefault\(\);\s*\n\s*doSend\(\);/.test(shared));
+check('模型搜索框回车避开上屏', /else if \(e\.key === "Enter" && !isImeComposing\(e\)\) \{/.test(client));
+check('两端聊天回车处理逐字一致',
+	/if \(e\.key === "Enter" && !isImeComposing\(e\)\) \{\s*\n\s*e\.preventDefault\(\);\s*\n\s*doSend\(\);\s*\n\s*\}/.test(client) &&
+	/if \(e\.key === "Enter" && !isImeComposing\(e\)\) \{\s*\n\s*e\.preventDefault\(\);\s*\n\s*doSend\(\);\s*\n\s*\}/.test(shared));
+check('没有漏网的裸 Enter 发送',
+	(client.match(/e\.key === "Enter" && !isImeComposing\(e\)/g) || []).length === 2 &&
+	(shared.match(/e\.key === "Enter" && !isImeComposing\(e\)/g) || []).length === 1 &&
+	(client.match(/if \(e\.key === "Enter"\) \{/g) || []).length === 0 &&
+	(shared.match(/if \(e\.key === "Enter"\) \{/g) || []).length === 0);
+
+// 判定本身的行为：切出来当场跑，不只是看源码长相
+const IME_START = client.indexOf('function isImeComposing(e) {');
+const IME_END = client.indexOf('\n}', IME_START) + 2;
+check('能切出输入法判定函数', IME_START >= 0 && IME_END > IME_START);
+const isImeComposing = new Function(client.slice(IME_START, IME_END) + '\nreturn isImeComposing;')();
+check('上屏中的回车被挡', isImeComposing({ key: 'Enter', isComposing: true }) === true);
+check('keyCode 229 也被挡（compositionend 早于 keydown）', isImeComposing({ key: 'Enter', keyCode: 229 }) === true);
+check('普通回车放行', isImeComposing({ key: 'Enter' }) === false);
+check('空事件不炸', isImeComposing(null) === false);
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} passed`);
 if (failed.length) process.exit(1);

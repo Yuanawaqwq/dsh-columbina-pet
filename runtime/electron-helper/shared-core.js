@@ -1134,6 +1134,14 @@ function mountContextMenu(opts) {
 //#endregion
 //#region src/shared/chat.ts
 const SEND_TIMEOUT_MS = 6e4;
+/**
+ * 输入法还在上屏时按回车是「确认候选词」，不是发送。
+ * Chromium 在上屏那一下会给 keydown 带上 isComposing，keyCode 也固定是 229；
+ * 两个都判：compositionend 有时先于 keydown 到达，那时 isComposing 已经是 false。
+ */
+function isImeComposing(e) {
+	return !!e && (e.isComposing === true || e.keyCode === 229);
+}
 async function sendChat(baseUrl, text) {
 	const res = await fetch(baseUrl, {
 		method: "POST",
@@ -1267,7 +1275,7 @@ function mountChatDialog(opts) {
 		});
 	};
 	input.addEventListener("keydown", (e) => {
-		if (e.key === "Enter") {
+		if (e.key === "Enter" && !isImeComposing(e)) {
 			e.preventDefault();
 			doSend();
 		}
