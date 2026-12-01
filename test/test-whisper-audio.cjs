@@ -219,5 +219,7 @@ aNew.fire('ended');
 check('settled track ignores the following ended', sub().classList.contains('is-on') && sub().textContent === '下一句新台词');
 
 const failed = results.filter((r) => !r.ok);
+require('./_done.cjs')(results.length - failed.length, failed.length);
+
 console.log(`\n${results.length - failed.length}/${results.length} passed`);
 if (failed.length) process.exit(1);

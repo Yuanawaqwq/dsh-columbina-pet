@@ -296,5 +296,6 @@ for (const [name, ok] of checks) {
   if (!ok) bad += 1;
   console.log((ok ? 'ok   ' : 'FAIL ') + name);
 }
+require('./_done.cjs')(checks.length - bad, bad);
 console.log(bad === 0 ? `[voice-panel] ${checks.length}/${checks.length} 通过` : `[voice-panel] ${bad} 项失败`);
 process.exit(bad === 0 ? 0 : 1);

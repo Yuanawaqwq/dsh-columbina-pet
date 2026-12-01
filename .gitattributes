@@ -20,3 +20,5 @@
 *.otf binary
 *.woff binary
 *.woff2 binary
+runtime/electron-helper/voice/voice.js text eol=lf
+runtime/electron-helper/shared-core.js text eol=lf

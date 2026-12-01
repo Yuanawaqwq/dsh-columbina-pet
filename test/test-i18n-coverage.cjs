@@ -91,5 +91,7 @@ for (const [name, ok] of results) if (!ok) console.log('  FAIL ' + name);
 if (helperMiss.size) console.log('  桌面端缺条目：' + [...helperMiss.keys()].join(' / '));
 if (webMiss.size) console.log('  网页端缺条目：' + [...webMiss.keys()].join(' / '));
 const failed = results.filter((r) => !r[1]).length;
+require('./_done.cjs')(results.length - failed, failed);
+
 console.log(`\n${results.length - failed}/${results.length} passed`);
 process.exit(failed ? 1 : 0);

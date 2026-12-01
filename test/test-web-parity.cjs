@@ -3,8 +3,8 @@
 const fs = require('fs');
 const path = require('path');
 const root = path.join(__dirname, '..');
-const client = fs.readFileSync(path.join(root, 'lib', 'client.js'), 'utf8');
-const voice = fs.readFileSync(path.join(root, 'runtime', 'electron-helper', 'voice', 'voice.js'), 'utf8');
+const client = fs.readFileSync(path.join(root, 'lib', 'client.js'), 'utf8').replace(/\r\n/g, '\n');
+const voice = fs.readFileSync(path.join(root, 'runtime', 'electron-helper', 'voice', 'voice.js'), 'utf8').replace(/\r\n/g, '\n');
 
 const results = [];
 function check(name, ok) {
@@ -96,7 +96,7 @@ check('桌面拖间隔不重建面板', /act === 'interval'/.test(voice) && voic
 
 
 // ---- 9. 输入法上屏时按回车是「确认候选词」，不是发送（对应上游 #248 / #272）----
-const shared = fs.readFileSync(path.join(root, 'runtime', 'electron-helper', 'shared-core.js'), 'utf8');
+const shared = fs.readFileSync(path.join(root, 'runtime', 'electron-helper', 'shared-core.js'), 'utf8').replace(/\r\n/g, '\n');
 const IME_HELPER = /function isImeComposing\(e\) \{\s*\n\s*return !!e && \(e\.isComposing === true \|\| e\.keyCode === 229\);\s*\n\}/;
 check('网页端有输入法上屏判定', IME_HELPER.test(client));
 check('桌面端有同一份输入法上屏判定', IME_HELPER.test(shared));
@@ -125,5 +125,7 @@ check('普通回车放行', isImeComposing({ key: 'Enter' }) === false);
 check('空事件不炸', isImeComposing(null) === false);
 
 const failed = results.filter((r) => !r.ok);
+require('./_done.cjs')(results.length - failed.length, failed.length);
+
 console.log(`\n${results.length - failed.length}/${results.length} passed`);
 if (failed.length) process.exit(1);

@@ -137,5 +137,6 @@ check('审计日志有体积上限常量', /DISPLAY_CHANGE_LOG_MAX_BYTES/.test(i
 check('审计日志轮转函数存在', /function rotateDisplayChangeLog|const rotateDisplayChangeLog = /.test(indexSrc));
 check('冷启动只读尾部', /stat2\.size - 64 \* 1024|64 \* 1024/.test(indexSrc));
 
+require('./_done.cjs')(pass, fail);
 console.log(`\n${pass}/${pass + fail} passed`);
 process.exit(fail === 0 ? 0 : 1);

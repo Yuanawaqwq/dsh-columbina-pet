@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const deadline = require('./_deadline.cjs');
 
 const root = path.join(__dirname, '..');
 const source = fs.readFileSync(path.join(root, 'lib', 'index.js'), 'utf8');
@@ -40,6 +41,7 @@ function check(ok, name, detail = '') {
 }
 
 async function run() {
+  deadline.arm(20000, 'config PUT 用例（有 await put() 没结算）');
   const userRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'columbina-config-put-'));
   const configPaths = {
     defaultFile: path.join(root, 'assets', 'config.jsonc'),
@@ -104,6 +106,7 @@ async function run() {
     check(changed.status === 200 && saved().diagLog === 'custom.log',
       'the corruption check and preserved keys come from the same read');
   } finally {
+    deadline.disarm();
     for (const file of [userFile, legacyUserFile]) {
       if (fs.existsSync(file)) fs.unlinkSync(file);
     }
@@ -115,6 +118,7 @@ run().catch((error) => {
   fail++;
   console.error(error);
 }).finally(() => {
+  require('./_done.cjs')(pass, fail);
   console.log(`${pass} passed, ${fail} failed`);
   process.exitCode = fail ? 1 : 0;
 });

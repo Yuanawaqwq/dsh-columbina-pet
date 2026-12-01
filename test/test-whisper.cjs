@@ -267,5 +267,7 @@ check('the cleared timer does not hide the next line', body.children[0].children
   body.children[0].children[0].classList.contains('is-on'));
 
 const failed = results.filter((r) => !r.ok);
+require('./_done.cjs')(results.length - failed.length, failed.length);
+
 console.log(`\n${results.length - failed.length}/${results.length} passed`);
 if (failed.length) process.exit(1);

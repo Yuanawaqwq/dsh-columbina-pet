@@ -131,5 +131,7 @@ function run(sandbox) {
 }
 
 const failed = results.filter((r) => !r.ok).length;
+require('./_done.cjs')(results.length - failed, failed);
+
 console.log('[client-boot] ' + (results.length - failed) + '/' + results.length + ' 通过');
 process.exit(failed === 0 ? 0 : 1);

@@ -5,9 +5,10 @@
 // ④ 手动点「今天的天气」先把手里那份端上气泡（带「哪一天的几点」），网络回来再换。
 const fs = require('fs');
 const path = require('path');
+const deadline = require('./_deadline.cjs');
 
 const ROOT = path.join(__dirname, '..');
-const VOICE_SRC = fs.readFileSync(path.join(ROOT, 'runtime/electron-helper/voice/voice.js'), 'utf8');
+const VOICE_SRC = fs.readFileSync(path.join(ROOT, 'runtime/electron-helper/voice/voice.js'), 'utf8').replace(/\r\n/g, '\n');
 
 let passed = 0;
 const fails = [];
@@ -201,6 +202,7 @@ function buildPres({ city = 'Guangzhou', cached, holdGuangzhou = false, bridge =
 }
 
 (async function run() {
+  deadline.arm(30000, '127-weather 用例（有 Promise 没结算）');
   const now = Date.now();
 
   // ① 旧坐标过期：照样先拿来用，别现场问 ipwho.is 再等一遍
@@ -545,6 +547,8 @@ function buildPres({ city = 'Guangzhou', cached, holdGuangzhou = false, bridge =
     ok(h.spoken.length === 0, '⑮ 被顶掉后不再念台词');
   }
 
+  deadline.disarm();
+  require('./_done.cjs')(passed, fails.length);
   if (fails.length) {
     for (const f of fails) console.log('  ✗ ' + f);
     console.log('[1.2.7-weather] ' + passed + '/' + (passed + fails.length) + ' 通过');

@@ -324,5 +324,6 @@ ok(enVoice.length >= 2, '英文菜单里有 Voice lines / Whisper settings', Str
 const jaVoice = ja.filter(function (n) { return n.text === 'オリジナルボイス' || n.text === 'つぶやき設定'; });
 ok(jaVoice.length >= 2, '日文菜单里有 オリジナルボイス / つぶやき設定', String(jaVoice.length));
 
+require('./_done.cjs')(pass, fail);
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail === 0 ? 0 : 1);

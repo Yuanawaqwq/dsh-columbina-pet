@@ -6,6 +6,7 @@ const path = require("path");
 const http = require("http");
 const { pipeline } = require("node:stream/promises");
 const { handleBridgeRequest } = require("../runtime/electron-helper/bridge-request.js");
+const deadline = require('./_deadline.cjs');
 
 let activeProbe;
 function startProbe(options = {}) {
@@ -372,6 +373,7 @@ async function runContract({ name, request, abortResponse, isReadError }) {
 }
 
 server.listen(0, "127.0.0.1", async () => {
+  deadline.arm(60000, "range 用例（有请求或流没有结算）");
   try {
     const httpTag = await runContract({
       name: "HTTP", request: httpRequest, abortResponse: abortHttpResponse,
@@ -397,11 +399,13 @@ server.listen(0, "127.0.0.1", async () => {
     fail++;
     console.error("测试异常:", e);
   } finally {
+    deadline.disarm();
     server.close();
     for (const asset of [file, largeFile, swapFile, replacementFile, retiredFile]) {
       if (fs.existsSync(asset)) fs.unlinkSync(asset);
     }
     fs.rmdirSync(tmpDir);
+    require('./_done.cjs')(pass, fail);
     console.log(`\n${pass} passed, ${fail} failed`);
     process.exit(fail === 0 ? 0 : 1);
   }

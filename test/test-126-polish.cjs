@@ -9,9 +9,9 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
-const HOST_SRC = fs.readFileSync(path.join(ROOT, 'lib/index.js'), 'utf8');
-const VOICE_SRC = fs.readFileSync(path.join(ROOT, 'runtime/electron-helper/voice/voice.js'), 'utf8');
-const WEB_SRC = fs.readFileSync(path.join(ROOT, 'lib/client.js'), 'utf8');
+const HOST_SRC = fs.readFileSync(path.join(ROOT, 'lib/index.js'), 'utf8').replace(/\r\n/g, '\n');
+const VOICE_SRC = fs.readFileSync(path.join(ROOT, 'runtime/electron-helper/voice/voice.js'), 'utf8').replace(/\r\n/g, '\n');
+const WEB_SRC = fs.readFileSync(path.join(ROOT, 'lib/client.js'), 'utf8').replace(/\r\n/g, '\n');
 
 let passed = 0;
 const fails = [];
@@ -369,6 +369,7 @@ function slice(src, startMarker, endMarker, from) {
 }
 
 // ============================================================
+require('./_done.cjs')(passed, fails.length);
 if (fails.length > 0) {
   console.log(fails.map((f) => '  ✗ ' + f).join('\n'));
   console.log(`[1.2.6-polish] ${passed}/${passed + fails.length} 通过`);

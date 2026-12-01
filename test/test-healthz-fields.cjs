@@ -70,5 +70,6 @@ if (start < 0 || fnStart < 0 || end <= 3) {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
+require('./_done.cjs')(pass, fail);
 console.log(`  ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

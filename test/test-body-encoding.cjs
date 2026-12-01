@@ -91,5 +91,6 @@ ok(looksMojibake("锟斤拷") === true, "锟斤拷（双重转换痕迹）算乱
 ok(looksMojibake("烫烫烫屯屯屯") === true, "烫烫烫/屯屯屯 也算乱码");
 ok(looksMojibake("锟斤拷是常见的乱码梗，但台词里不会出现") === true, "含锟斤拷的整句仍算乱码");
 
+require('./_done.cjs')(pass, fail);
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

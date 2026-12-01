@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const VOICE = path.join(__dirname, '..', 'runtime', 'electron-helper', 'voice', 'voice.js');
-const src = fs.readFileSync(VOICE, 'utf8');
+const src = fs.readFileSync(VOICE, 'utf8').replace(/\r\n/g, '\n');
 
 const results = [];
 function check(name, cond, extra) {
@@ -488,6 +488,8 @@ const playClip = new Function(
 
 	clearTimeout(safety);
 	const failed = results.filter((r) => !r.ok);
+	require('./_done.cjs')(results.length - failed.length, failed.length);
+
 	console.log(`\n${results.length - failed.length}/${results.length} passed`);
 	if (failed.length) process.exit(1);
 })();

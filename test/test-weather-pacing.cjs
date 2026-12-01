@@ -4,6 +4,7 @@
 // ③ 用旧数据回答时要挂一个延迟后台刷新，而不是让旧数据一直躺在缓存里。
 const fs = require('fs');
 const path = require('path');
+const deadline = require('./_deadline.cjs');
 
 const SRC = path.join(__dirname, '..', 'runtime/electron-helper/voice/voice.js');
 const src = fs.readFileSync(SRC, 'utf8');
@@ -93,6 +94,7 @@ function staleRefreshWired() {
 }
 
 (async function main() {
+  deadline.arm(20000, 'weather-pacing 用例（有 Promise 没结算）');
   const a = await budgetsFirstFail();
   ok(JSON.stringify(a.calls) === JSON.stringify([8000, 4000]), 'fetchWeatherJson 先 8000 再 4000（实际 ' + JSON.stringify(a.calls) + '）');
   ok(a.timers.length === 1 && a.timers[0] === 400, '两次尝试之间只歇一次 400ms（实际 ' + JSON.stringify(a.timers) + '）');
@@ -124,6 +126,8 @@ function staleRefreshWired() {
 
   ok(staleRefreshWired(), '旧数据兜底时挂了延迟后台刷新（8s 后重试）');
 
+  deadline.disarm();
+  require('./_done.cjs')(passed, fails.length);
   if (fails.length) {
     console.error('FAIL weather-pacing: ' + fails.join(' | '));
     process.exit(1);

@@ -154,5 +154,6 @@ try {
   fs.rmSync(tmp, { recursive: true, force: true });
 } catch {}
 
+require('./_done.cjs')(pass, fail);
 console.log(`\n[diag-helpers] ${pass}/${pass + fail} 通过`);
 process.exit(fail === 0 ? 0 : 1);

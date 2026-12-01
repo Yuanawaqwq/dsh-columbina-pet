@@ -67,5 +67,6 @@ ok(!blocked({ method: "POST" }), "没有 headers → 不崩、放行");
 const r = crossSiteWriteBlocked(req("POST", { origin: "https://evil.example", "sec-fetch-site": "cross-site" }));
 ok(r !== undefined && r.reason === "cross-site-blocked", "返回结构带 reason", JSON.stringify(r));
 
+require('./_done.cjs')(pass, fail);
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
