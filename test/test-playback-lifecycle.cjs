@@ -345,6 +345,7 @@ const playClip = new Function(
 	const fEnd = src.indexOf('  function playLine(line, withBubble, shouldSpeak) {');
 	check('能切出 playFileLine', fStart >= 0 && fEnd > fStart);
 	const fileState = { bubbles: 0, tails: 0, closes: 0, last: null };
+	const segSpec = [[['a'], 'ab'], [['a'], 'cd']];
 	const mkPlayFile = new Function(
 		'Audio', 'OFFICIAL_BASE', 'effectiveVolume', 'setTimeout', 'clearTimeout', 'console',
 		'lineFileOf', 'lineDurOf', 'subtitleOf', 'lineSegsOf', 'lockLine', 'stopAudio', 'enqueue',
@@ -360,7 +361,7 @@ const playClip = new Function(
 		' timers: function () { return fileTimers.length; } };'
 	)(
 		AudioCtor, 'voice/', () => 1, (fn, ms) => ({ fn, ms }), () => {}, { warn() {} },
-		() => 'l1.ogg', () => 2, () => '字幕', () => [['', 'ab'], ['', 'cd']],
+		() => 'l1.ogg', () => 2, () => '字幕', () => segSpec,
 		() => {}, () => {},
 		(fn) => { const p = fn(); fileState.last = p; return p; },
 		(text, ms, whisper) => { fileState.bubbles += 1; return true; },
@@ -416,12 +417,75 @@ const playClip = new Function(
 
 	let stillWanted = true;
 	mkPlayFile.play({ id: 'L5' }, true, () => stillWanted);
+	/* enqueue 异步：等这一句真正建好实例，再去改判并派发事件 */
+	await new Promise((r) => setTimeout(r, 0));
 	const fd = created[created.length - 1];
 	stillWanted = false;
 	fd.fire('playing');
 	check('原声开口瞬间失效则不排字幕', mkPlayFile.timers() === 0, `timers=${mkPlayFile.timers()}`);
+	fd.ended = true;
+	fd.fire('ended');
 	await fileState.last;
 	check('原声开口瞬间失效也放行队列', true);
+
+	// 5.9 切片同段第二片：段头过后才失效，第二片开口时也要停下
+	{
+		const got = { clips: [], bubbles: 0, tails: 0, closes: 0, last: null };
+		const byId = new Map([['s1', { duration: 1 }], ['s2', { duration: 1 }]]);
+		const mkPlayLine = new Function('byId', 'playClip', 'lineFileOf', 'lineTextOf', 'lockLine', 'enqueue', 'stopAudio', 'recent', 'RECENT_MAX', 'showBubble', 'ownBubbleTake', 'holdBubbleTail', 'endOwnBubble', 'src',
+			'var voiceLang = "zh", subLang = "zh", lastText = "", lastAt = 0; var speaking = false, playToken = 0, current = null; var officialUnavailable = false; function playFileLine() { return null; }\n' +
+			src.slice(
+				src.indexOf('  function playLine(line, withBubble, shouldSpeak) {'),
+				src.indexOf('  // ---------- 借用 dsh-pet 的气泡 ----------')
+			) + '\nreturn playLine;'
+		)(
+			byId,
+			(clip, onStart, onEnd) => {
+				const inst = {
+					clip: clip, onStart: onStart, onEnd: onEnd, paused: false, settled: 0,
+					start: function () {
+						const r = typeof onStart === 'function' ? onStart() : undefined;
+						if (r === false) { this.paused = true; this.settled += 1; }
+						return r;
+					},
+					end: function (why) {
+						if (this.settled) return;
+						this.settled += 1;
+						if (onEnd) onEnd(why);
+						if (this._resolve) this._resolve(inst);
+					},
+				};
+				inst._p = new Promise((r) => { inst._resolve = r; });
+				got.clips.push(inst);
+				return inst._p;
+			},
+			() => null,
+			() => 'ab',
+			() => {},
+			(fn) => { const p = fn(); got.last = p; return p; },
+			() => {},
+			[],
+			140,
+			(text, ms, whisper) => { got.bubbles += 1; return true; },
+			7,
+			() => { got.tails += 1; },
+			() => { got.closes += 1; },
+			src
+		);
+		let wantSeg = true;
+		const line = { ids: ['s1', 's2'], s: { zh: [[['s1', 's2'], 'ab']] }, d: { zh: 1 } };
+		mkPlayLine(line, true, () => wantSeg);
+		await new Promise((r) => setTimeout(r, 0));
+		check('5.9 段头照常弹气泡', got.clips.length === 1 && got.clips[0].start() !== false && got.bubbles === 1,
+			`clips=${got.clips.length} bubbles=${got.bubbles}`);
+		got.clips[0].end('ended');
+		await new Promise((r) => setTimeout(r, 0));
+		check('5.9 第二片确实起来了', got.clips.length === 2, `clips=${got.clips.length}`);
+		wantSeg = false;
+		got.clips[1].start();
+		check('5.9 第二片开口时失效会停下实例', got.clips[1].paused === true, `paused=${got.clips[1].paused}`);
+		await new Promise((r) => setTimeout(r, 0));
+	}
 
 	// ---------- 切出 endOwnBubble ----------
 	const eStart = src.indexOf('  function endOwnBubble(take, text) {');
@@ -500,7 +564,11 @@ const playClip = new Function(
 	check('原声取消立刻收气泡', /if \(!natural\) endOwnBubble\(take\);/.test(playFile));
 	check('原声也能分辨自然结束的 pause', /var natural = audio\.ended === true/.test(playFile));
 	const playLineBody = src.slice(src.indexOf('  function playLine(line, withBubble, shouldSpeak) {'), src.indexOf('  // ---------- 借用 dsh-pet 的气泡 ----------'));
-	check('切片在首个切片 playing 时才弹', /var onStart = \(i === 0 && withBubble !== false && text\) \? function \(\) \{/.test(playLineBody));
+	check('切片每片起播都在 playing 验展示号', /var head = \(i === 0 && withBubble !== false && text\);/.test(playLineBody) &&
+		/var onStart = \(head \|\| typeof shouldSpeak === 'function'\) \? function \(\) \{/.test(playLineBody));
+	check('切片段头才弹气泡', /if \(head\) take = showBubble\(text, holdMs, true\)/.test(playLineBody));
+	check('整句分支同样每片验号', /var head = \(i === 0 && withBubble !== false && wholeText\);/.test(playLineBody) &&
+		/if \(head\) wholeTake = showBubble\(wholeText, wholeMs\)/.test(playLineBody));
 	check('切片末片自然结束留余量、取消立刻收', /segIndex === segCount - 1\)\s*\? function \(why\) \{ if \(why === 'ended'\) holdBubbleTail\(take\); else endOwnBubble\(take\); \}/.test(playLineBody));
 	check('整句末片同样区分 ended 与取消', /i === wholeIds\.length - 1\)\s*\? function \(why\) \{ if \(why === 'ended'\) holdBubbleTail\(wholeTake\); else endOwnBubble\(wholeTake\); \}/.test(playLineBody));
 	check('余量常量是 900ms', /var BUBBLE_TAIL_MS = 900;/.test(src));

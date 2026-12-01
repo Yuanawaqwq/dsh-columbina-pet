@@ -40,10 +40,21 @@ function check(ok, name) {
   check(nonZeroNoMark.ok === false && /退出码 1/.test(nonZeroNoMark.why),
     '非零退出码先报退出码，不被说成提前 exit 0（' + nonZeroNoMark.why + '）');
 
-  const ga = fs.readFileSync(path.join(__dirname, '..', '.gitattributes'), 'utf8');
-  check(/runtime\/electron-helper\/voice\/voice\.js text eol=lf/.test(ga) &&
-    /runtime\/electron-helper\/shared-core\.js text eol=lf/.test(ga),
-    '.gitattributes 给运行代码固定 LF');
+  const attrsPath = path.join(__dirname, '..', '.gitattributes');
+  if (fs.existsSync(attrsPath)) {
+    const ga = fs.readFileSync(attrsPath, 'utf8');
+    check(/runtime\/electron-helper\/voice\/voice\.js text eol=lf/.test(ga) &&
+      /runtime\/electron-helper\/shared-core\.js text eol=lf/.test(ga),
+      '.gitattributes 给运行代码固定 LF');
+  } else {
+    /* npm 包不带 .gitattributes：改验解包后的运行文件本身，别让包内跑出 ENOENT */
+    const runtimeFiles = [
+      path.join(__dirname, '..', 'runtime/electron-helper/voice/voice.js'),
+      path.join(__dirname, '..', 'runtime/electron-helper/shared-core.js'),
+    ];
+    check(runtimeFiles.every((p) => !fs.readFileSync(p, 'utf8').includes('\r\n')),
+      '包内运行文件保持 LF（无 .gitattributes 时）');
+  }
 
   require('./_done.cjs')(pass, fail);
   console.log(`\n${pass}/${pass + fail} passed`);

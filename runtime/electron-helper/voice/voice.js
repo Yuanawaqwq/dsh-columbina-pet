@@ -741,10 +741,12 @@
             if (!clip) return null;
             recent.push(id);
             if (recent.length > RECENT_MAX) recent.shift();
-            var onStart = (i === 0 && withBubble !== false && wholeText) ? function () {
-              /* 返回 false 让 playClip 停掉已经起来的实例，不只是跳过字幕 */
+            /* 每一片起播都要验展示号：只看段头的话，第二片 play() 之后才失效就漏了。
+               返回 false 让 playClip 停掉已经起来的实例，不只是跳过字幕。 */
+            var head = (i === 0 && withBubble !== false && wholeText);
+            var onStart = (head || typeof shouldSpeak === 'function') ? function () {
               if (typeof shouldSpeak === 'function' && !shouldSpeak()) return false;
-              wholeTake = showBubble(wholeText, wholeMs) ? ownBubbleTake : 0;
+              if (head) wholeTake = showBubble(wholeText, wholeMs) ? ownBubbleTake : 0;
             } : null;
             var onEnd = (i === wholeIds.length - 1)
               ? function (why) { if (why === 'ended') holdBubbleTail(wholeTake); else endOwnBubble(wholeTake); }
@@ -776,10 +778,11 @@
               if (!clip) return null;
               recent.push(id);
               if (recent.length > RECENT_MAX) recent.shift();
-              var onStart = (i === 0 && withBubble !== false && text) ? function () {
-                /* 返回 false 让 playClip 停掉已经起来的实例，不只是跳过字幕 */
+              /* 同一段里后面的几片也要验：段头通过之后，缓冲期仍可能被重定位顶掉。 */
+              var head = (i === 0 && withBubble !== false && text);
+              var onStart = (head || typeof shouldSpeak === 'function') ? function () {
                 if (typeof shouldSpeak === 'function' && !shouldSpeak()) return false;
-                take = showBubble(text, holdMs, true) ? ownBubbleTake : 0;
+                if (head) take = showBubble(text, holdMs, true) ? ownBubbleTake : 0;
               } : null;
               var onEnd = (i === ids.length - 1 && segIndex === segCount - 1)
                 ? function (why) { if (why === 'ended') holdBubbleTail(take); else endOwnBubble(take); }
@@ -1382,7 +1385,11 @@
   var weatherPendingShow = 0;     // 挂着的那趟取数领的是哪个展示号
   // 同一轮取数还没回来：后台刷新搭这一趟，别再另起一代把结果顶掉
   var weatherInflight = null;
-  var weatherInflightForce = false;
+  var weatherInflightForced = false;  // 这趟是否在等（或就是）一次强制定位
+  /* 这一趟合流请求是在哪个定位代次下发出的：右键重新定位领新代次后，
+     旧请求立即失去合流资格，后来的人宁可另起一趟也不等一份旧坐标的结果。 */
+  var weatherInflightGeo = 0;
+  var weatherInflightSpot = null;
   // 每次真的去问网络就 +1。晚到的回包（尤其地名反查）拿旧代次，一律不许写盘，
   // 否则「上海定位 + 广州反查」这种交错会把坐标和城市名写串（见 ownsWeatherGeo）。
   var weatherGen = 0;
@@ -1682,13 +1689,24 @@
     if (!opts.fresh && weatherCache && Date.now() - (weatherCache.at || 0) < WEATHER_TTL_MS) {
       return Promise.resolve(weatherCache);
     }
-    /* 同一轮取数还没回来：后台刷新（geo:false）搭上这一趟，别再另起一代——
-       否则手动重定位的成功预报会因为代次过期写不回去，缓存仍停在旧城。
-       只搭「手动重定位」那一趟；别的后台刷新各走各的，别互相等成一个环。 */
-    if (weatherInflight && weatherInflightForce && opts.geo !== true) return weatherInflight;
+    /* 同一轮定位取数还没回来：后台刷新与「右键预热」都搭这一趟，别再各发一代——
+       否则后发的那趟抢走 weatherGen，先到的成功预报反而写不回，缓存仍停在旧城。
+       只搭同一轮（定位代次相同）的请求；手动重定位（geo:true）永远另起。 */
+    if (weatherInflight && opts.geo !== true && weatherInflightGeo === geoGen) {
+      /* 代次相同还不够：旧坐标在途、IP 已经换成新城的这一小段，不能再把旧城预报递出去。
+         坐标未知（强制定位还没回来）时，那一趟就是这轮要找的，可以复用。 */
+      var inflightSpot = weatherInflightSpot;
+      var landedSpot = savedGeo();
+      if (inflightSpot && landedSpot && sameSpot(inflightSpot, landedSpot)) return weatherInflight;
+      if (!inflightSpot && weatherInflightForced) return weatherInflight;
+    }
     var gen = ++weatherGen;
     var geoP = opts.geo ? locate(true) : locate(false);
+    /* 普通刷新在强制定位等 IP 时也会搭上 forceLocating：这趟同样要标成「在等强制定位」，
+       否则第二个刷新看它没标，又要另起一趟。 */
+    var waitsForce = opts.geo === true || forceLocating != null;
     var run = geoP.then(function (geo) {
+      if (weatherInflight === run) weatherInflightSpot = { lat: Number(geo.lat), lon: Number(geo.lon) };
       // 天气和中文地名并行发出：地名最多再等 1.5s，等不到就先按英文名把天气播出去
       var cityP = localizeCityWithin(geo, 2500, gen);
       var url = WEATHER_API +
@@ -1744,11 +1762,16 @@
       throw err;
     });
     weatherInflight = run;
-    weatherInflightForce = opts.geo === true;
+    weatherInflightForced = waitsForce;
+    weatherInflightGeo = geoGen;
+    /* 新请求接管槽位时，旧请求留下的坐标不能再算在它头上 */
+    weatherInflightSpot = null;
     var doneInflight = function () {
       if (weatherInflight === run) {
         weatherInflight = null;
-        weatherInflightForce = false;
+        weatherInflightForced = false;
+        weatherInflightGeo = 0;
+        weatherInflightSpot = null;
       }
     };
     run.then(doneInflight, doneInflight);

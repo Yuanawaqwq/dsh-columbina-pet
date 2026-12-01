@@ -114,6 +114,23 @@ check('模型搜索框先问输入法再选模型',
 	/if \(consumeImeEnterResend\(e\)\) return;/.test(client));
 check('模型搜索框也挂抬键 / 失焦清理', /onKeyUp: clearImeEnter,\s*\n\t\t\tonBlur: clearImeEnter/.test(client));
 
+check('模型下拉挂到 body 上（不受设置面板定位/裁剪影响）',
+	/const portal = typeof rt\.createPortal === "function" \? rt\.createPortal : null;/.test(client) &&
+	/portal\(panelNode, document\.body\)/.test(client) &&
+	/const panelNode = open && pos \? h\("div", \{/.test(client));
+check('下拉 effect 在没有 DOM 时直接返回',
+	/if \(!open\) return;\s*\n\t\t\t\/\*[^\n]*\*\/\n\t\t\tif \(typeof document === "undefined" \|\| typeof window === "undefined"\) return;/.test(client));
+check('下拉重新打开前会重置聚焦标记',
+	/if \(!open\) \{\s*\n\t\t\t\tfocusOnceRef\.current = false;\s*\n\t\t\t\tsetQuery\(\"\"\);/.test(client));
+check('body 不存在时不交给 createPortal',
+	/&& typeof document !== "undefined" && document\.body \? portal\(panelNode, document\.body\) : panelNode/.test(client));
+check('首次打开等挂载后再聚焦搜索框',
+	/ref: \(el\) => \{\s*\n\t\t\t\tif \(el && open && !focusOnceRef\.current\)/.test(client));
+check('下拉位置/宽度夹在视口内', /Math\.min\(Math\.max\(r\.width, 240\)/.test(client) &&
+	/Math\.min\(r\.left, window\.innerWidth - width - 8\)/.test(client));
+check('设置面板工厂拿到 createPortal（否则会静默退回内联渲染）',
+	/makePetConfigSection\(\{\s*\n\t\t\t\th,\s*\n\t\t\t\tuseState,\s*\n\t\t\t\tuseEffect,\s*\n\t\t\t\tuseRef,\s*\n\t\t\t\tuseCallback,\s*\n\t\t\t\tt,\s*\n\t\t\t\tcreatePortal: portalFn/.test(client));
+
 // 判定本身：切出来当场跑，不只是看源码长相
 const IME_START = client.indexOf('function isImeComposing(e) {');
 const CLEAR_FN = client.indexOf('function clearImeEnter() {', IME_START);

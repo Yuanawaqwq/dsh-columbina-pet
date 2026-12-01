@@ -581,6 +581,170 @@ function buildPres({ city = 'Guangzhou', cached, holdGuangzhou = false, bridge =
   ok(/if \(!weatherDisplayOwned\(relocateShow\)\) return;\n {16}showBubble\(weatherFailText\(\)/.test(VOICE_SRC), '⑯ 重定位失败开口前也验号');
   ok(/if \(gen === weatherGen && \(!weatherGeo \|\| sameSpot\(weatherGeo, geo\)\)\)/.test(VOICE_SRC), '⑯ 写盘同时核对坐标');
 
+  // ⑲ 合流资格：右键重新定位领了新定位代次后，旧请求不再被后台刷新搭上
+  {
+    let geoCalls = 0;
+    let releaseGeo = null;
+    const { api, calls } = build((url) => {
+      if (url.indexOf('ipwho.is') >= 0) {
+        geoCalls += 1;
+        if (geoCalls === 1) {
+          return new Promise((resolve) => {
+            releaseGeo = () => resolve(geoData('Guangzhou', 23.1291, 113.2644));
+          });
+        }
+        return new Promise((resolve) => setTimeout(() => resolve(geoData('Shanghai', 31.2304, 121.4737)), 10));
+      }
+      return Promise.resolve(weatherData());
+    });
+    seedGeo(calls, Date.now());                      // 存档坐标仍新鲜：普通刷新不会自己起网络
+    const forced = api.readWeather({ fresh: true, geo: true });  // 面板 A 正在强制定位
+    await WAIT();
+    const bg1 = api.readWeather({ fresh: true });    // 后台刷新：应当搭上 A
+    ok(bg1 === forced, '⑲ 手动定位在飞时后台刷新搭同一趟');
+    const located = await api.locate(true);          // 右键 B：领新的定位代次
+    ok(located.city === 'Shanghai', '⑲ 右键定位到上海');
+    const bg2 = api.readWeather({ fresh: true });    // 不能再搭已失效的 A
+    ok(bg2 !== forced, '⑲ 右键换代后旧请求失去合流资格');
+    releaseGeo();
+    const w1 = await forced;
+    const w2 = await bg2;
+    ok(Math.abs(w1.lat - 23.1291) < 0.01, '⑲ 旧请求仍按自己的广州坐标收尾（' + w1.lat + '）');
+    ok(Math.abs(w2.lat - 31.2304) < 0.01, '⑲ 新请求拿的是上海（' + w2.lat + '）');
+  }
+  ok(/weatherInflightGeo === geoGen/.test(VOICE_SRC), '⑲ 合流要核对定位代次');
+
+  // ⑳ 同轮定位的在途预报：右键预热复用后台那趟，不另发一趟上海
+  {
+    const geos = [];
+    const weathers = [];
+    let weatherCalls = 0;
+    const { api } = build((url) => {
+      if (url.indexOf('ipwho.is') >= 0) {
+        return new Promise((resolve) => { geos.push(() => resolve(geoData('Shanghai', 31.2304, 121.4737))); });
+      }
+      if (url.indexOf('geocoding') >= 0) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ results: [] }) });
+      }
+      weatherCalls += 1;
+      return new Promise((resolve) => { weathers.push(() => resolve(weatherData())); });
+    });
+    const forced = api.locate(true);              // 右键：正在等 IP
+    const bg = api.readWeather({ fresh: true });  // 旧数据重试：搭上这趟定位，先起一趟预报
+    await WAIT();
+    geos.forEach((f) => f());
+    await WAIT();
+    await WAIT();
+    const prewarm = api.readWeather({ fresh: true }); // 右键拿到坐标后的预热
+    prewarm.catch(function () {});               // 变异版本会另起一趟并超时：先挂住拒绝，别让进程崩掉
+    ok(prewarm === bg, '⑳ 同轮预热复用后台那趟预报');
+    ok(weatherCalls === 1, '⑳ 只发一趟上海预报（' + weatherCalls + '）');
+    // 让所有在途请求都收尾：变异版本里会另起一趟，别把 Promise 挂成未结算
+    geos.forEach((f) => f());
+    weathers.forEach((f) => f());
+    const w = await bg;
+    ok(Math.abs(w.lat - 31.2304) < 0.01, '⑳ 复用那趟按上海收尾（' + w.lat + '）');
+    await prewarm.catch(function () {});
+    await forced.catch(function () {});
+  }
+  ok(/!inflightSpot && weatherInflightForced\) return weatherInflight;/.test(VOICE_SRC), '⑳ 强制定位在途时仍可复用');
+
+  // ㉑ 旧坐标在途 + IP 已换城：用户点「今天的天气」不搭旧城预报
+  {
+    let releaseIp = null;
+    const lats = [];
+    const weatherWait = [];
+    const { api, calls } = build((url) => {
+      if (url.indexOf('ipwho.is') >= 0) {
+        return new Promise((resolve) => { releaseIp = () => resolve(geoData('Shanghai', 31.2304, 121.4737)); });
+      }
+      if (url.indexOf('geocoding') >= 0) return Promise.resolve({ ok: true, json: () => Promise.resolve({ results: [] }) });
+      const m = /latitude=([0-9.]+)/.exec(url);
+      lats.push(m ? Number(m[1]) : 0);
+      return new Promise((resolve) => { weatherWait.push(() => resolve(weatherData())); });
+    });
+    seedGeo(calls, Date.now() - 30 * DAY);      // 广州旧坐标过期：先按旧坐标查，同时后台换 IP
+    const bg = api.readWeather({ fresh: true }); // 后台刷新：拿广州坐标起了一趟
+    await WAIT();
+    releaseIp();                                 // IP 回上海并写盘
+    await WAIT();
+    await WAIT();
+    const click = api.readWeather({ fresh: true }); // 用户点「今天的天气」
+    ok(click !== bg, '㉑ 换城后不搭旧城在途预报');
+    await WAIT();
+    await WAIT();
+    weatherWait.forEach((f) => f());
+    const w = await click;
+    ok(Math.abs(w.lat - 31.2304) < 0.01, '㉑ 手动取数走上海（' + w.lat + '）');
+    ok(lats.length === 2 && Math.abs(lats[0] - 23.1291) < 0.01 && Math.abs(lats[1] - 31.2304) < 0.01,
+      '㉑ 旧城一趟、新城一趟（' + lats.join(',') + '）');
+    await bg.catch(function () {});
+  }
+  ok(/sameSpot\(inflightSpot, landedSpot\)/.test(VOICE_SRC), '㉑ 合流要核对已落地坐标');
+
+  // ㉒ 强制定位等 IP 期间，两次普通刷新搭同一趟，不发两趟上海
+  {
+    let releaseIp = null;
+    let weatherCalls = 0;
+    const weathers = [];
+    const { api } = build((url) => {
+      if (url.indexOf('ipwho.is') >= 0) {
+        return new Promise((resolve) => { releaseIp = () => resolve(geoData('Shanghai', 31.2304, 121.4737)); });
+      }
+      if (url.indexOf('geocoding') >= 0) return Promise.resolve({ ok: true, json: () => Promise.resolve({ results: [] }) });
+      weatherCalls += 1;
+      return new Promise((resolve) => { weathers.push(() => resolve(weatherData())); });
+    });
+    const forced = api.locate(true);
+    const r1 = api.readWeather({ fresh: true });
+    await WAIT();
+    const r2 = api.readWeather({ fresh: true });
+    ok(r1 === r2, '㉒ 两次普通刷新搭同一趟强制定位');
+    releaseIp();
+    await WAIT();
+    await WAIT();
+    ok(weatherCalls === 1, '㉒ 只发一趟上海预报（' + weatherCalls + '）');
+    weathers.forEach((f) => f());
+    const [w1, w2] = await Promise.all([r1, r2]);
+    ok(Math.abs(w1.lat - 31.2304) < 0.01 && w1.lat === w2.lat, '㉒ 两次拿到同一份上海预报');
+    await forced.catch(function () {});
+  }
+
+  // ㉓ 新强制定位接管在途请求时，旧请求的坐标不能留给它
+  {
+    let ipCalls = 0;
+    const ips = [];
+    const weathers = [];
+    const lats = [];
+    const { api, calls } = build((url) => {
+      if (url.indexOf('ipwho.is') >= 0) {
+        ipCalls += 1;
+        if (ipCalls === 1) return Promise.resolve(geoData('Shanghai', 31.2304, 121.4737));
+        return new Promise((resolve) => { ips.push(() => resolve(geoData('Shanghai', 31.2304, 121.4737))); });
+      }
+      if (url.indexOf('geocoding') >= 0) return Promise.resolve({ ok: true, json: () => Promise.resolve({ results: [] }) });
+      const m = /latitude=([0-9.]+)/.exec(url);
+      lats.push(m ? Number(m[1]) : 0);
+      return new Promise((resolve) => { weathers.push(() => resolve(weatherData())); });
+    });
+    seedGeo(calls, Date.now() - 30 * DAY);   // 广州旧坐标过期：先用它查，同时自动换 IP
+    const bg = api.readWeather({ fresh: true });
+    await WAIT();
+    await WAIT();                            // 自动换城：坐标已是上海，广州预报在途
+    const forced = api.readWeather({ fresh: true, geo: true }); // 新强制定位接管槽位
+    const normal = api.readWeather({ fresh: true });            // 普通刷新不该因旧坐标另起第三趟
+    ok(normal === forced, '㉓ 接管后普通刷新搭新强制定位');
+    ips.forEach((f) => f());
+    await WAIT();
+    await WAIT();
+    weathers.forEach((f) => f());
+    await Promise.all([bg.catch(function () {}), forced, normal]);
+    ok(weathers.length === 2, '㉓ 只发广州、上海两趟（' + weathers.length + '）');
+    const stored = JSON.parse(calls.store[api.K.cache]);
+    ok(stored && Math.abs(stored.lat - 31.2304) < 0.01, '㉓ 缓存落在上海（' + (stored && stored.lat) + '）');
+  }
+  ok(/weatherInflightSpot = null;/.test(VOICE_SRC), '㉓ 登记新请求时清空旧坐标');
+
   // ⑰ 修复回归：失效定位取消、手动定位期间普通刷新复用同一趟、内存坐标参与写回校验
   {
     let n = 0;
