@@ -557,7 +557,7 @@
    * 有 segments 时**逐段换字幕**（字幕始终只显示正在念的那一小段，长台词也不会撑爆气泡）；
    * 没有 segments 就退回「整句一次显示」。
    */
-  function playLine(line, withBubble) {
+  function playLine(line, withBubble, shouldSpeak) {
     if (!line) return null;
     if (!officialUnavailable && (lineFileOf(line, voiceLang) || lineFileOf(line, 'zh'))) return playFileLine(line, withBubble);
     if (speaking) stopAudio();          // 同上：用户意图优先
@@ -574,6 +574,9 @@
     lockLine(approxMs + 2600);
     enqueue(function () {
       stopAudio();
+      /* 排队可能排到很久之后：真正轮到这一句时，调用方「还该不该说」的判断可能已经变了
+         （天气在这期间被重新定位顶掉就是这样），所以进队列时再问一次。 */
+      if (typeof shouldSpeak === 'function' && !shouldSpeak()) return null;
       if (!segments) {
         if (withBubble !== false) showBubble(lineTextOf(line, 'zh'), Math.max(2400, Math.round((line.d && line.d.zh || 0) * 1000) + 700));
         return line.ids.reduce(function (chain, id) {
@@ -588,6 +591,7 @@
       }
       return segments.reduce(function (chain, seg) {
         return chain.then(function () {
+          if (typeof shouldSpeak === 'function' && !shouldSpeak()) return null;
           var ids = seg[0] || [];
           var text = seg[1] || '';
           var secs = 0;
@@ -1180,6 +1184,12 @@
   var weatherGen = 0;
   // 定位请求自己的代次：连点「重新定位」时，先发后到的旧定位不许覆盖新坐标
   var geoGen = 0;
+  // 展示代次：只回答「这次取回来的天气还该不该说出口」。写盘有 weatherGen 守着，
+  // 但请求回来得晚时，气泡和语音仍会把过期的那座城说出来（广州 21℃ 盖掉上海 16℃）。
+  // 手动播报与重新定位各自领一个号；后台预热不领号，免得把用户正在听的那句掐掉。
+  var weatherDisplayGen = 0;
+  function bumpWeatherDisplay() { return ++weatherDisplayGen; }
+  function weatherDisplayOwned(gen) { return gen === weatherDisplayGen; }
 
   // 官方台词里跟天气对得上的几行：用菜单标签找下标，索引重排也不会错位
   var WEATHER_LINE_LABELS = {
@@ -1595,6 +1605,9 @@
     var startedAt = Date.now();
     var lang = normLang(subLang, 'zh');
     var manual = opts.manual === true;
+    // 这一次播报的展示号：下面每次要对用户开口（气泡、延迟揭晓、念台词）之前，
+    // 都要确认自己还没被更新的一次播报或重新定位顶掉。
+    var myShow = bumpWeatherDisplay();
     var thinking = lang === 'ja' ? '今日の天気を見てみるね…'
       : lang === 'en' ? 'Let me check the weather…'
         : '让我看看今天的天气…';
@@ -1623,6 +1636,7 @@
     if (!earlyText) showBubble(thinking, 20000, true);
     // 等太久会让人以为没反应：4 秒还没回来就换一句，把"还在等"说出口（已经有旧数据的就不再插这句）
     var reassure = earlyText ? null : setTimeout(function () {
+      if (!weatherDisplayOwned(myShow)) return;
       var still = lang === 'ja' ? '雲が少し厚いみたい、もう少し待ってね…'
         : lang === 'en' ? 'The readings are slow to come... give me a moment…'
           : '云有点厚，再等等…';
@@ -1631,6 +1645,8 @@
     weatherPending = readWeather({ fresh: manual, geo: opts.geo === true })
       .then(function (w) {
         if (reassure) clearTimeout(reassure);
+        // 这趟天已经被后来的播报/定位顶掉了：不写盘（那边由 weatherGen 管），也不许开口
+        if (!weatherDisplayOwned(myShow)) return w;
         // 20 分钟内先把缓存端上来（免得每次都要等网络），再在后台静默刷新，
         // 这样下一次问到的已经是新的；刷不到就算了，手里这份照旧能用。
         // 手动点的已经强制刷新过了，不用再补一刀。
@@ -1659,6 +1675,7 @@
             var bridgeMaxMs = 6000;
             showBubble(bridge, bridgeMaxMs, true);
             var reveal = function () {
+              if (!weatherDisplayOwned(myShow)) return;
               var rest = bridgeMinMs - (Date.now() - bridgeShownAt);
               if (rest > 0) { setTimeout(reveal, rest); return; }
               if (Date.now() - startedAt > 30 * 60 * 1000) return;
@@ -1673,13 +1690,17 @@
         if (!line) return w;
         var wait = Math.min(4200, Math.max(1400, ms - 900));
         return new Promise(function (resolve) { setTimeout(resolve, wait); }).then(function () {
-          playLine(line, true);
+          if (!weatherDisplayOwned(myShow)) return w;
+          /* 这句要排进语音队列，可能还要等前面一句念完；真正轮到它时再认一次号，
+             期间被重新定位顶掉就不念了（否则会出现「文本已经是新城市、念的还是旧的」）。 */
+          playLine(line, true, function () { return weatherDisplayOwned(myShow); });
           scheduleWhisper();
           return w;
         });
       })
       .catch(function (err) {
         clearTimeout(reassure);
+        if (!weatherDisplayOwned(myShow)) return null;
         console.warn('[columbina-voice] 天气取不到：' + (err && err.message ? err.message : err));
         // 已经端过旧数据了就别再拿「问不到」去盖它：那份数据本身还是有效的，
         // 只是这一次没刷新成功而已。顶多用同一句复述一下，不要吓人。
@@ -3380,6 +3401,7 @@
     if (act === 'weather-loc') {
       if (panelBusy) return;
       panelBusy = true;
+      bumpWeatherDisplay();
       readWeather({ fresh: true, geo: true }).then(function () {
         panelBusy = false;
         renderPanel();
@@ -3976,6 +3998,7 @@
               return undefined;
             }
             if (node && node.__columbinaWeather === 'relocate') {
+              bumpWeatherDisplay();
               var rl = normLang(subLang, 'zh');
               showBubble(rl === 'ja' ? 'あなたがどこにいるのか、見てみるね…'
                 : rl === 'en' ? 'Let me see where you are…'
@@ -4324,6 +4347,7 @@
       return speakWeather({ geo: force === 'geo', manual: true });
     },
     weatherInfo: function (force) {
+      if (force === 'geo') bumpWeatherDisplay();
       return readWeather({ fresh: !!force, geo: force === 'geo' });
     },
     holdWork: function (ms) { var sp = getSprite(); if (!sp) return false; holdWorkBubble(sp, ms); return true; },

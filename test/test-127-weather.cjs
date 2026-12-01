@@ -50,6 +50,7 @@ function build(fetchImpl) {
   const make = new Function(
     'window', 'normLang', 'subLang', 'bank', 'fetch', 'AbortController', 'setTimeout', 'clearTimeout',
     REGION + '\nreturn { locate, readWeather, savedGeo, geoFresh, localizeCityWithin, localizeCity, sameCityName,' +
+      ' bumpWeatherDisplay, weatherDisplayOwned,' +
       ' K: { geo: WEATHER_GEO_KEY, cache: WEATHER_CACHE_KEY, ttl: WEATHER_TTL_MS, geoTTL: WEATHER_GEO_TTL_MS },' +
       ' setGeo: function (g) { weatherGeo = g; }, setCache: function (c) { weatherCache = c; } };',
   );
@@ -95,6 +96,108 @@ function cityData() {
 
 function seedGeo(calls, at) {
   calls.store[GEO_KEY] = JSON.stringify({ city: 'Guangzhou', lat: 23.1291, lon: 113.2644, countryCode: 'CN', at });
+}
+
+
+// 完整链路：把「天气取数区」和 speakWeather 拼进同一个闭包，让真实的缓存、
+// 取数代次、展示代次共享一份；只把环境与可观测的副作用做成桩。
+// 这样 ⑫（旧存档首条气泡）和 ⑭（晚到回包不许开口）能端到端跑，而不只是断言源码长相。
+const PRES_WEATHER = (() => {
+  const start = VOICE_SRC.indexOf('  var WEATHER_GEO_KEY =');
+  const end = VOICE_SRC.indexOf('  function weatherWords()', start);
+  if (start < 0 || !(end > start)) throw new Error('weather slice not found');
+  return VOICE_SRC.slice(start, end);
+})();
+const PRES_SPEAK = (() => {
+  const start = VOICE_SRC.indexOf('  function speakWeather(');
+  const end = VOICE_SRC.indexOf('  function buildWeatherBranch(', start);
+  if (start < 0 || !(end > start)) throw new Error('speakWeather slice not found');
+  return VOICE_SRC.slice(start, end);
+})();
+const PRES_FLUSH = () => new Promise((r) => setImmediate(r));
+const PRES_PLACES = {
+  Guangzhou: { city: 'Guangzhou', cityZh: '广州', lat: 23.1, lon: 113.2, countryCode: 'CN' },
+  Shanghai: { city: 'Shanghai', cityZh: '上海', lat: 31.2, lon: 121.5, countryCode: 'CN' },
+};
+const presReply = (data) => ({ ok: true, json: async () => data });
+const presForecast = (temp) => presReply({
+  current: { temperature_2m: temp, relative_humidity_2m: 50, weather_code: 0, wind_speed_10m: 1 },
+  daily: { temperature_2m_max: [temp + 2], temperature_2m_min: [temp - 2], weather_code: [0] },
+});
+
+// 可控假时钟：定时器只在 advance() 里按到期顺序触发
+function presClock() {
+  let now = 1_800_000_000_000;
+  let id = 0;
+  const timers = new Map();
+  return {
+    Date: class extends Date { static now() { return now; } },
+    setTimeout(fn, ms) { timers.set(++id, { at: now + ms, fn }); return id; },
+    clearTimeout(key) { timers.delete(key); },
+    async advance(ms) {
+      const end = now + ms;
+      for (;;) {
+        const next = [...timers].sort((a, b) => a[1].at - b[1].at)[0];
+        if (!next || next[1].at > end) break;
+        const [key, timer] = next;
+        timers.delete(key);
+        now = timer.at;
+        timer.fn();
+        await PRES_FLUSH();
+      }
+      now = end;
+      await PRES_FLUSH();
+    },
+  };
+}
+
+function buildPres({ city = 'Guangzhou', cached, holdGuangzhou = false, bridge = false } = {}) {
+  const clock = presClock();
+  const store = new Map([[GEO_KEY, JSON.stringify({ ...PRES_PLACES[city], at: clock.Date.now() })]]);
+  if (cached) store.set(CACHE_KEY, JSON.stringify({ at: clock.Date.now(), ...cached }));
+  let releaseOld;
+  let noteStarted;
+  const oldStarted = new Promise((resolve) => { noteStarted = resolve; });
+  const oldResponse = new Promise((resolve) => { releaseOld = () => resolve(presForecast(21)); });
+  const bubbles = [];
+  const spoken = [];
+  const deps = {
+    Date: clock.Date,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    window: { localStorage: { getItem: (k) => store.get(k), setItem: (k, v) => store.set(k, v) } },
+    normLang: (v) => v,
+    subLang: 'zh',
+    bank: { menu: [] },
+    fetch: async (url) => {
+      if (url.indexOf('ipwho.is') >= 0) {
+        return presReply({ success: true, city: 'Shanghai', country_code: 'CN', latitude: 31.2, longitude: 121.5 });
+      }
+      if (url.indexOf('geocoding-api') >= 0) return presReply({ results: [{ name: '上海' }] });
+      if (url.indexOf('latitude=23.1') >= 0 && holdGuangzhou) { noteStarted(); return oldResponse; }
+      return presForecast(url.indexOf('latitude=31.2') >= 0 ? 16 : 21);
+    },
+    stopAudio() {},
+    retractBubble: () => bridge,
+    showBubble: (text) => bubbles.push(text),
+    weatherSummary: (w) => w.city + ' / ' + w.temp + '℃',
+    weatherLine: (w) => w.city + ' / ' + w.temp + '℃',
+    playLine: (line) => spoken.push(line),
+    scheduleWhisper() {},
+  };
+  const make = new Function(
+    ...Object.keys(deps),
+    [PRES_WEATHER, PRES_SPEAK, 'return { speakWeather, readWeather, locate, bumpWeatherDisplay };'].join('\n'),
+  );
+  return {
+    api: make(...Object.values(deps)),
+    clock,
+    bubbles,
+    spoken,
+    oldStarted,
+    releaseOld,
+    storedWeather: () => JSON.parse(store.get(CACHE_KEY)),
+  };
 }
 
 (async function run() {
@@ -358,6 +461,88 @@ function seedGeo(calls, at) {
     ok(disk.cityZh === '广州', '⑬ 译名要补进存档');
     ok(disk.at === now, '⑬ 定位时间不能被旧对象整份写回（实际 ' + disk.at + '，期望 ' + now + '）');
     ok(/var curGeo = savedGeo\(\)/.test(VOICE_SRC), '⑬ 写回要合并到当前坐标记录');
+  }
+
+  // ⑭ 展示代次：写盘有 weatherGen 守着，但「说出口」是另一条路——
+  //    晚到的旧结果不许再更新气泡、不许延迟揭晓、也不许念它那座城的台词。
+  {
+    const { api } = build((url) => Promise.reject(new Error('unexpected ' + url)));
+    const first = api.bumpWeatherDisplay();
+    const second = api.bumpWeatherDisplay();
+    ok(first !== second, '⑭ 每次领到的展示号都不一样');
+    ok(api.weatherDisplayOwned(second), '⑭ 最新那次仍然有效');
+    ok(!api.weatherDisplayOwned(first), '⑭ 被顶掉的那次不许再开口');
+  }
+  {
+    const start = VOICE_SRC.indexOf('  function speakWeather(opts) {');
+    const end = VOICE_SRC.indexOf('  function buildWeatherBranch() {', start);
+    ok(start >= 0 && end > start, '⑭ 能切出 speakWeather');
+    const body = VOICE_SRC.slice(start, end);
+    ok(/var myShow = bumpWeatherDisplay\(\);/.test(body), '⑭ 播报开头要领展示号');
+    ok(/if \(!weatherDisplayOwned\(myShow\)\) return w;/.test(body), '⑭ 回包一到要先认号');
+    ok(/if \(!weatherDisplayOwned\(myShow\)\) return;\n {14}var rest = bridgeMinMs/.test(body), '⑭ 延迟揭晓要认号');
+    ok(/playLine\(line, true, function \(\) \{ return weatherDisplayOwned\(myShow\); \}\);/.test(body), '⑭ 念台词时把展示号交给队列');
+    ok(/if \(!weatherDisplayOwned\(myShow\)\) return w;\n {10}\/\* 这句要排进语音队列/.test(body), '⑭ 排队前再认一次号');
+    ok(/if \(!weatherDisplayOwned\(myShow\)\) return null;/.test(body), '⑭ 失败分支也要认号');
+    ok(/bumpWeatherDisplay\(\);\n {6}readWeather\(\{ fresh: true, geo: true \}\)/.test(VOICE_SRC), '⑭ 面板「重新定位」要领号');
+    ok(/bumpWeatherDisplay\(\);\n {14}var rl = normLang/.test(VOICE_SRC), '⑭ 右键「重新定位」要领号');
+    ok(/if \(force === 'geo'\) bumpWeatherDisplay\(\);/.test(VOICE_SRC), '⑭ 天气接口的 geo 模式要领号');
+  }
+
+
+  // ⑮ 完整链路：真实 speakWeather + 真实取数，走假时钟与假 fetch
+  {
+    // ⑫ 的端到端：无坐标的广州旧档，当前定位已换成上海
+    const h = buildPres({ city: 'Shanghai', cached: { city: '广州', temp: 21 } });
+    const speech = h.api.speakWeather({ manual: true });
+    ok(h.bubbles[0] === '广州 / 21℃', '⑮ 首条仍说广州的 21℃（实际 ' + h.bubbles[0] + '）');
+    await PRES_FLUSH();
+    await h.clock.advance(5000);
+    await speech;
+    ok(h.bubbles[h.bubbles.length - 1] === '上海 / 16℃', '⑮ 新数据到了才切到当前城市（实际 ' + h.bubbles[h.bubbles.length - 1] + '）');
+    ok(h.spoken.length === 1 && h.spoken[0] === '上海 / 16℃', '⑮ 念的也是新数据');
+  }
+  {
+    // ⑭ 旧回包晚到：上海定位与预报都完成之后，才放回广州那份
+    const h = buildPres({ holdGuangzhou: true });
+    const speech = h.api.speakWeather({ manual: true });
+    ok(h.api.speakWeather({ manual: true }) === speech, '⑮ 进行中再点一次共用同一趟，不重复开口');
+    await h.oldStarted;
+    h.api.bumpWeatherDisplay();                 // 与「重新定位」同一条路
+    const located = await h.api.locate(true);
+    ok(located.city === 'Shanghai', '⑮ 定位确实换到上海');
+    await h.api.readWeather({ fresh: true, geo: false });
+    const before = [...h.bubbles];
+    h.releaseOld();
+    await PRES_FLUSH();
+    await h.clock.advance(5000);
+    await speech;
+    const saved = h.storedWeather();
+    ok(saved.city === '上海' && saved.temp === 16, '⑮ 存档保持上海 16℃（实际 ' + saved.city + ' / ' + saved.temp + '）');
+    ok(h.bubbles.join('|') === before.join('|'), '⑮ 旧回包不许再改气泡');
+    ok(h.spoken.length === 0, '⑮ 旧回包不许再念台词');
+  }
+  {
+    // ⑭ 桥接句已经出现，随后被顶掉：延迟揭晓与音频都不许再执行
+    const config = { cached: { ...PRES_PLACES.Guangzhou, temp: 15 }, bridge: true };
+    const normal = buildPres(config);
+    const normalSpeech = normal.api.speakWeather({ manual: true });
+    await PRES_FLUSH();
+    ok(normal.bubbles.length === 2, '⑮ 旧数据 + 桥接句，一共两句（实际 ' + normal.bubbles.length + '）');
+    await normal.clock.advance(5000);
+    await normalSpeech;
+    ok(normal.bubbles[normal.bubbles.length - 1] === '广州 / 21℃', '⑮ 没被顶掉时揭晓照常执行');
+    ok(normal.spoken.length === 1, '⑮ 没被顶掉时台词照常念');
+
+    const h = buildPres(config);
+    const speech = h.api.speakWeather({ manual: true });
+    await PRES_FLUSH();
+    const before = [...h.bubbles];
+    h.api.bumpWeatherDisplay();
+    await h.clock.advance(5000);
+    await speech;
+    ok(h.bubbles.join('|') === before.join('|'), '⑮ 被顶掉后不再揭晓');
+    ok(h.spoken.length === 0, '⑮ 被顶掉后不再念台词');
   }
 
   if (fails.length) {
