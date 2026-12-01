@@ -1,6 +1,15 @@
 # 更新日志
 
-## 未发布
+## 1.2.8 — 2026-12-01
+
+- **天气：晚到的地名反查与定位不再改写坐标归属**（`runtime/electron-helper/voice/voice.js`）：`fetchGeo()` / `localizeCity()` 的回包在写回前先认代次，只有仍属于当前坐标的回包才允许写 `WEATHER_GEO_KEY`、覆盖 `cityZh`；重新定位后旧请求晚到一律丢弃。`speakWeather` 首条气泡改名先判同城（`sameSpot` / `sameCityName`），不再把旧城市名盖到新坐标上。
+- **天气播报：展示代次，晚到回包不再开口**：新增 `weatherDisplayGen` / `bumpWeatherDisplay()` / `weatherDisplayOwned()`；`speakWeather` 领号后各分支先认号；`playLine` 改签名 `playLine(line, withBubble, shouldSpeak)`，念之前再确认一次。三处换展示的入口（设置面板「重新定位」、右键 `relocate`、`weather(force)` 的 `geo`）各推进一次代次。
+- **播放：气泡按真实播放生命周期收发**：`playClip` / `playFileLine` 区分 `ended` / `pause` / 超时；字幕从 `playing` 才点亮；`showBubble` 领号（`ownBubbleTake` / `bubbleTakeSeq`），`endOwnBubble(take)` 只收自己那一条，`holdBubbleTail(take, 900)` 自然结束后留 900 ms；取消立刻收，不等音频跑完。
+- **播放看门狗**：`armPlaybackWatchdog(audio, onTimeout)`——启动预算 10 s（一直没 `playing` 才算起不来）、停滞阈值 5 s（`currentTime` 不推进才算卡死）、tick 间隔 > 3 s 视为从挂起恢复并重置观察窗；超时复用 `settled` 闸一次结算，`disarm` 幂等。超时后迟到的 `playing` / `ended` / `pause` / `error` 全部先过 `settled`（原声晚到的报错也不再一票否决官方原声）。
+- **网页端：切显示模式摘掉碎碎念浮层**：浮层挂在 `document.body`，不随 React 组件卸载；新增 `clearWhisperSubtitleOverlay()`，在 `PetCard` 卸载时显式摘除、清定时器、停跟随。
+- **输入法回车不发送**：`isImeComposing(e)`（`isComposing` / `keyCode === 229`）接入网页聊天、模型搜索与桌面聊天三处 keydown；上屏回车只确认候选词。
+- **测试**：18 文件 / **637 断言**全绿；新增 `test/test-playback-lifecycle.cjs`（88 条：气泡认号、末片余量、取消即收、看门狗 5.0–5.7 与迟到事件封口）。
+- **性能（本轮一并收口）**：`PUT /config` 用同一次用户层读取判断损坏，预检读取 2 → 1；网页字幕只在几何变化 > 0.5 px 时写样式，静止时每秒样式写入 240 → 0；HTTP 媒体分段 `stat` 与正文共用一个句柄，每个 `206` 打开句柄 2 → 1；桌面 bridge 补齐 `200/206/304/416` 与跨 scheme CORS，20 MiB 热读主进程峰值 RSS 增量中位数 59.27 → 5.51 MiB、首块 22.70 → 2.85 ms。
 
 - **保存配置**：`PUT /config` 根据同一次用户层读取判断文件是否损坏并保留原有字段，消除了两次预检读取之间的竞态。普通保存的预检读取 **2 → 1** 次。计入成功响应重读默认层和用户层各一次后，路由内的文件内容读取合计 **4 → 3** 次（无额外宠物配置的测试场景）。损坏配置需要 `409` 确认，确认后可通过 `?force=1` 重建。文件与请求体同时无效时，当前会先返回 `409`。
 - **网页字幕定位**：浮层继续挂在 `document.body` 并逐帧计算宠物位置。几何值与上次写入相差超过 `0.5px` 时才更新，尺寸或根节点变化时只写入有变化的 CSS 变量。静止或半像素内抖动时，模拟 60 Hz 下每秒样式写入 **240 → 0** 次。

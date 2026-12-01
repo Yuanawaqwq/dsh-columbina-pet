@@ -52,6 +52,18 @@ Let me put the expectations up front:
 
 > Version-by-version details live in [CHANGELOG.md](./CHANGELOG.md); downloadable packages are on [Releases](https://github.com/Yuanawaqwq/dsh-columbina-pet/releases). Every release gets a section here explaining **what changed and whether you need to touch your settings**.
 
+### 1.2.8 · 2026-12-01
+
+> A **wrap-up release**: six fixes plus a round of performance and stability work. No new features, no sprite or voice-line changes. **No setting needs to change**; please **fully quit and reopen DSH** after upgrading (host, desktop helper and the web side all changed).
+
+- **Re-locating no longer lets an old answer talk over the new one**: a slow city lookup or weather reply that started before you clicked "re-locate" could land on the new coordinates, rename the new city back, or speak an outdated forecast ahead of the fresh one. Location lookups, weather fetches and announcements now each carry their own sequence number, and late replies from an older round are dropped.
+- **The whisper subtitle overlay is removed when you switch display mode**: it lives on `document.body` and does not unmount with the pet component, so switching web → desktop used to leave it in the corner for a few seconds. It is now removed explicitly, with its timers cleared and its follow loop stopped.
+- **Enter while an IME candidate is open no longer sends**: committing a candidate with Enter (Chinese/Japanese input) used to send the message. The web chat, model search and desktop chat now all detect composition; Enter only commits the candidate, and a plain Enter still sends.
+- **Bubbles follow the real playback lifecycle**: subtitles light up only when the audio actually starts; a naturally finished line lingers 900 ms before it is retired; cancelling or switching retires it immediately; a stalled network times out after 10 s instead of blocking the queue. Official voice lines use `audio.ended` as the primary end-of-line signal, with time as a fallback.
+- **Playback watchdog**: a stall-based guard — up to 10 s to start, 5 s without `currentTime` progress to be considered stuck. After waking from sleep it grants a fresh observation window instead of counting suspended time as a stall. A timeout settles the line exactly once and releases the queue, and every late event is sealed off.
+- **Performance**: one fewer config read per save and no race between the two pre-checks; web subtitle styles are written only when geometry moves more than 0.5 px (240 → 0 writes/s when still); HTTP media ranges reuse one file handle (2 → 1 opens per `206`); the desktop bridge now streams assets — 20 MiB hot-read peak RSS delta 59.27 → 5.51 MiB, first chunk 22.70 → 2.85 ms.
+- **Tests**: **18 files / 637 assertions**; new `test/test-playback-lifecycle.cjs` (88 assertions: bubble ownership, tail on natural end, immediate retract on cancel, watchdog and late-event sealing).
+
 ### 1.2.7 · 2026-11-19
 
 > A **weather-only fix release**: no new features, no sprite or voice-line changes. Three things feel different — the answer comes the moment you click, the city name is in your language, and stale readings say which day they are from. **No setting needs to change**; please **fully quit and reopen DSH** after upgrading (only `voice.js` inside the desktop helper changed).
@@ -411,11 +423,11 @@ Then add it to the profile's `package.json`:
 
 **Quit DSH completely and start it again** (closing the window or refreshing the page does not count as a restart).
 
-### Install from npm (1.2.7)
+### Install from npm (1.2.8)
 
 ```bash
 cd ~/.dsh/profiles/<你的 profile>
-npm install dsh-columbina-pet@1.2.7
+npm install dsh-columbina-pet@1.2.8
 ```
 
 Once it is installed, add `dsh-columbina-pet` to the profile's `dsh.profile.bundles` the same way, then **quit DSH completely and open it again**.
