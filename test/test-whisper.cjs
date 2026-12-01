@@ -43,11 +43,20 @@ function makeEl(tag) {
     attributes: {},
     isConnected: false,
     _rect: { left: 0, top: 0, width: 0, height: 0 },
-    appendChild(c) { c.isConnected = true; el.children.push(c); return c; },
+    parentNode: null,
+    appendChild(c) { c.isConnected = true; c.parentNode = el; el.children.push(c); return c; },
     insertBefore(c, ref) {
       c.isConnected = true;
+      c.parentNode = el;
       const i = ref ? el.children.indexOf(ref) : -1;
       if (i < 0) el.children.push(c); else el.children.splice(i, 0, c);
+      return c;
+    },
+    removeChild(c) {
+      c.isConnected = false;
+      c.parentNode = null;
+      const i = el.children.indexOf(c);
+      if (i >= 0) el.children.splice(i, 1);
       return c;
     },
     get firstChild() { return el.children.length > 0 ? el.children[0] : null; },
@@ -105,7 +114,7 @@ function tick() { const cbs = [...rafs.values()]; rafs.clear(); for (const cb of
 function advance(ms) { now += ms; for (const [id, t] of [...timers]) if (t.at <= now) { timers.delete(id); t.fn(); } }
 
 const api = new Function('document', 'window', code +
-  '\nreturn { showWhisperSubtitle, hideWhisperSubtitle, extendWhisperSubtitle };')(doc, win);
+  '\nreturn { showWhisperSubtitle, hideWhisperSubtitle, extendWhisperSubtitle, clearWhisperSubtitleOverlay };')(doc, win);
 
 const results = [];
 function check(name, cond, extra) {
@@ -238,6 +247,21 @@ writes.length = 0;
 tick();
 check('a replacement root refreshes changed variables with the same geometry', writes.join() === '--dsh-pet-size' &&
   host.style.getPropertyValue('--dsh-pet-size') === '400px', `writes=${writes.join()}`);
+
+// 切显示模式 / 卸载时：浮层要立刻摘掉，不能留在页面上等它自己到点
+// 组件卸载清理里真的接上了它（切显示模式走的就是这条路径）
+const cleanupAt = src.indexOf('clearWhisperSubtitleOverlay();');
+check('unmount cleanup calls the overlay clear', cleanupAt > 0 &&
+  src.slice(Math.max(0, cleanupAt - 500), cleanupAt).indexOf('stopDwell();') >= 0);
+
+api.showWhisperSubtitle('网页端刚说完这句', 9000);
+check('overlay mounted on the host', body.children[0].children.length >= 1);
+api.clearWhisperSubtitleOverlay();
+check('clear removes the overlay element', body.children[0].children.length === 0);
+api.showWhisperSubtitle('切到桌面端之后的新一句', 9000);
+advance(5000);
+check('the cleared timer does not hide the next line', body.children[0].children.length === 1 &&
+  body.children[0].children[0].classList.contains('is-on'));
 
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} passed`);
