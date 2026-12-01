@@ -1175,6 +1175,11 @@
   var weatherGeo = null;
   var weatherCache = null;
   var weatherPending = null;
+  // 每次真的去问网络就 +1。晚到的回包（尤其地名反查）拿旧代次，一律不许写盘，
+  // 否则「上海定位 + 广州反查」这种交错会把坐标和城市名写串（见 ownsWeatherGeo）。
+  var weatherGen = 0;
+  // 定位请求自己的代次：连点「重新定位」时，先发后到的旧定位不许覆盖新坐标
+  var geoGen = 0;
 
   // 官方台词里跟天气对得上的几行：用菜单标签找下标，索引重排也不会错位
   var WEATHER_LINE_LABELS = {
@@ -1280,8 +1285,37 @@
     return !!geo && Date.now() - (Number(geo.at) || 0) < WEATHER_GEO_TTL_MS;
   }
 
+  /** 两个坐标是不是同一处：1e-6 度≈11 厘米，够判「还是原来那个点」，
+  *  也不会被浮点抖动误判成搬家。城市名只用来展示，判身份一律看坐标。 */
+  function sameSpot(a, b) {
+    if (!a || !b) return false;
+    var la = Number(a.lat), lb = Number(b.lat), oa = Number(a.lon), ob = Number(b.lon);
+    if (!isFinite(la) || !isFinite(lb) || !isFinite(oa) || !isFinite(ob)) return false;
+    return Math.abs(la - lb) < 1e-6 && Math.abs(oa - ob) < 1e-6;
+  }
+
+  /** 两台记录的城市原文名是不是同一个地方（只用于「旧存档没记坐标」时复用译名） */
+  function sameCityName(a, b) {
+    var x = String(a || '').toLowerCase().trim();
+    var y = String(b || '').toLowerCase().trim();
+    return !!x && x === y;
+  }
+
+  /** 这次反查/写回还算不算数：
+  *  ① 代次过期（期间又发起过一次取数）→ 不算，别拿上一座城的结果盖新结果；
+  *  ② 坐标已经换成别的城（比如「重新定位」先完成了）→ 不算。
+  *  两个条件缺一不可：只判代次时，同代但坐标被外力改掉仍会写串。 */
+  function ownsWeatherGeo(geo, gen) {
+    if (!geo) return false;
+    if (typeof gen === 'number' && gen !== weatherGen) return false;
+    var cur = savedGeo();
+    if (!cur) return true; // 从没存过（开机预热那一趟）：允许写
+    return sameSpot(cur, geo);
+  }
+
   /** 问一次 ipwho.is；失败就 reject，由 locate() 决定要不要拿旧坐标顶上 */
   function fetchGeo() {
+    var gen = ++geoGen;
     // ipwho.is 免 key、回 CORS 头；只取需要的字段，省流量
     var url = 'https://ipwho.is/?fields=success,city,region,country,country_code,latitude,longitude';
     var prev = weatherGeo || readStore(WEATHER_GEO_KEY);
@@ -1303,6 +1337,9 @@
       if (prev && prev.cityZh && String(prev.city || '').toLowerCase() === geo.city.toLowerCase()) {
         geo.cityZh = String(prev.cityZh);
       }
+      // 这一趟定位期间又有人点了「重新定位」：它是旧的那一份，别把新坐标盖回旧城。
+      // 返回当前落地的坐标，让等它的调用方拿到最新的那一份。
+      if (gen !== geoGen) return savedGeo() || geo;
       weatherGeo = geo;
       writeStore(WEATHER_GEO_KEY, geo);
       return geo;
@@ -1324,7 +1361,7 @@
   }
 
   /** 中文界面里「Guangzhou」不好看：再问一次地名库，失败也不挡播报 */
-  function localizeCity(geo) {
+  function localizeCity(geo, gen) {
     if (!geo || !geo.city || geo.cityZh) return Promise.resolve(geo);
     if (normLang(subLang, 'zh') !== 'zh' || geo.countryCode !== 'CN') return Promise.resolve(geo);
     var url = 'https://geocoding-api.open-meteo.com/v1/search?name=' +
@@ -1333,9 +1370,25 @@
       var hit = data && data.results && data.results[0];
       if (hit && hit.name) {
         geo.cityZh = String(hit.name);
-        writeStore(WEATHER_GEO_KEY, geo);
-        // 天气存档里那句「Guangzhou」也顺手改成「广州」，免得下次先端旧数据时又冒出英文
-        if (weatherCache && weatherCache.city && String(weatherCache.city) !== geo.cityZh) {
+        // 反查可能要 2 秒，回来时用户可能已经「重新定位」到另一座城了：
+        // 这时候写盘会把新坐标打回旧城，顺带把新城的温度标上旧城名（串城）。
+        if (!ownsWeatherGeo(geo, gen)) return geo;
+        // 通过校验也别整份写回旧对象：期间可能已经用同一坐标重新定位过，整份覆盖会把
+        // 定位时间（at）退回旧值。把译名合并到「当前那条坐标记录」上再写。
+        var curGeo = savedGeo();
+        if (curGeo && curGeo !== geo && sameSpot(curGeo, geo)) {
+          if (!curGeo.cityZh) {
+            curGeo.cityZh = geo.cityZh;
+            weatherGeo = curGeo;
+            writeStore(WEATHER_GEO_KEY, curGeo);
+          }
+        } else {
+          writeStore(WEATHER_GEO_KEY, geo);
+        }
+        // 天气存档里那句「Guangzhou」也顺手改成「广州」，免得下次先端旧数据时又冒出英文。
+        // 但只给「同一处生成的」那份预报改名：上海的反查不能给广州那份 21℃ 贴上「上海」的标签。
+        if (weatherCache && sameSpot(weatherCache, geo) &&
+          weatherCache.city && String(weatherCache.city) !== geo.cityZh) {
           weatherCache.city = geo.cityZh;
           writeStore(WEATHER_CACHE_KEY, weatherCache);
         }
@@ -1345,7 +1398,7 @@
   }
 
   /** 中文地名只是锦上添花：和天气请求并行，最多再多等 ms；等不到就先用英文名把天气播出去 */
-  function localizeCityWithin(geo, ms) {
+  function localizeCityWithin(geo, ms, gen) {
     return new Promise(function (resolve) {
       var settled = false;
       var timer = setTimeout(function () {
@@ -1354,7 +1407,7 @@
         // 先按英文名把天气播出去，但反查不放弃：成了会写进缓存，下一次就是中文了
         resolve(geo);
       }, ms);
-      localizeCity(geo).then(function (g) {
+      localizeCity(geo, gen).then(function (g) {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
@@ -1399,10 +1452,11 @@
     if (!opts.fresh && weatherCache && Date.now() - (weatherCache.at || 0) < WEATHER_TTL_MS) {
       return Promise.resolve(weatherCache);
     }
+    var gen = ++weatherGen;
     var geoP = opts.geo ? locate(true) : locate(false);
     return geoP.then(function (geo) {
       // 天气和中文地名并行发出：地名最多再等 1.5s，等不到就先按英文名把天气播出去
-      var cityP = localizeCityWithin(geo, 2500);
+      var cityP = localizeCityWithin(geo, 2500, gen);
       var url = WEATHER_API +
         '?latitude=' + geo.lat.toFixed(4) + '&longitude=' + geo.lon.toFixed(4) +
         '&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m' +
@@ -1432,8 +1486,14 @@
         var w = pair[0];
         var g = pair[1] || geo;
         w.city = (g && g.cityZh) || geo.cityZh || geo.city || '';
-        weatherCache = w;
-        writeStore(WEATHER_CACHE_KEY, w);
+        // 记下这份预报出自哪个坐标：以后地名译文、旧数据播报都要用它判归属
+        w.lat = Number(geo.lat);
+        w.lon = Number(geo.lon);
+        // 期间又发起过一次取数（比如用户连点了「重新定位」）：这一趟的天已经过时，别写盘盖掉新的
+        if (gen === weatherGen) {
+          weatherCache = w;
+          writeStore(WEATHER_CACHE_KEY, w);
+        }
         return w;
       });
     }).catch(function (err) {
@@ -1547,9 +1607,15 @@
         var snap = {};
         for (var ck in cached) snap[ck] = cached[ck];
         snap.stale = Date.now() - (Number(snap.at) || 0) >= 5 * 60 * 1000;
-        // 存档里可能是「Guangzhou」这种英文名（旧版本写进去的），先把中文名补上再念
+        // 存档里可能是「Guangzhou」这种英文名（旧版本写进去的），先把中文名补上再念。
+        // 只有「这份预报确实来自当前这处」才敢改名：换城之后旧预报要留着它自己那座城的名字。
+        // 旧存档没记坐标的，只按「原文城市名一致」补译名——否则会把广州那份 21℃ 说成上海的天气。
         var g0 = weatherGeo || savedGeo();
-        if (g0 && g0.cityZh) snap.city = String(g0.cityZh);
+        var cacheHasSpot = isFinite(Number(snap.lat)) && isFinite(Number(snap.lon));
+        var mayRename = cacheHasSpot
+          ? sameSpot(snap, g0)
+          : sameCityName(snap.city, g0 && g0.city);
+        if (g0 && g0.cityZh && mayRename) snap.city = String(g0.cityZh);
         earlyText = weatherSummary(snap);
         showBubble(earlyText, Math.max(3600, Math.min(9200, 1500 + earlyText.length * 130)), true);
       }
