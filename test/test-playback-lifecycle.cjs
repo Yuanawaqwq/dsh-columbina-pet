@@ -49,23 +49,46 @@ function AudioCtor(url) {
 	return a;
 }
 
+// ---------- 假时钟（只驱动看门狗） ----------
+let wdNow = 1_000_000;
+const intervals = new Map();
+let intervalSeq = 0;
+const FakeDate = { now: () => wdNow };
+function fakeSetInterval(fn, ms) {
+	const id = ++intervalSeq;
+	intervals.set(id, { fn, ms });
+	return id;
+}
+function fakeClearInterval(id) { intervals.delete(id); }
+function tickOnce(ms) {
+	wdNow += ms;
+	for (const it of Array.from(intervals.values())) it.fn();
+}
+
+// ---------- 切出播放看门狗 ----------
+const wStart = src.indexOf('  /* 播放看门狗：');
+const wEnd = src.indexOf('  // ---------- 播放 ----------');
+check('能切出播放看门狗', wStart >= 0 && wEnd > wStart);
+const watchdogSrc = src.slice(wStart, wEnd);
+
 // ---------- 切出 playClip ----------
 const pStart = src.indexOf('  function playClip(clip, onStart, onEnd) {');
 const pEnd = src.indexOf('  var queue = Promise.resolve();');
 check('能切出 playClip', pStart >= 0 && pEnd > pStart);
 const playClip = new Function(
-	'Audio', 'CLIP_BASE', 'effectiveVolume',
+	'Audio', 'CLIP_BASE', 'effectiveVolume', 'setInterval', 'clearInterval', 'Date',
 	'var playToken = 0; var current = null; var speaking = false;\n' +
+	watchdogSrc + '\n' +
 	src.slice(pStart, pEnd) +
 	'\nreturn playClip;'
-)(AudioCtor, 'clips/', () => 0.8);
+)(AudioCtor, 'clips/', () => 0.8, fakeSetInterval, fakeClearInterval, FakeDate);
 
 // 1. 开口只认 playing：构造/加载阶段不算开始
 (async function run() {
-	// 兜底：某个 await 一直不结算时（比如收尾被改坏了），事件循环排空会让进程
+	// 兜底：某个 await 一直不结算时（比如看门狗被改坏了），事件循环排空会让进程
 	// 悄悄以 0 退出，被 run.mjs 误判成通过。用真实定时器把「挂死」变成失败。
 	const safety = setTimeout(() => {
-		console.log('\nFAIL 用例没能跑完：有 Promise 一直没结算（播放没收尾）');
+		console.log('\nFAIL 用例没能跑完：有 Promise 一直没结算（看门狗没在结算）');
 		process.exit(1);
 	}, 20000);
 	let started = 0;
@@ -144,6 +167,230 @@ const playClip = new Function(
 	a4.fire('ended');
 	await p4;
 	check('不传回调也能正常结算', true);
+
+	// 5. 看门狗：按「一段时间内没有播放进展」结算，而不是按总时长
+	// 5.0 启动预算只针对「一直没开口」：第 9 秒才 playing，不算起不来
+	wdNow = 1_000_000;
+	intervals.clear();
+	let wdLate = [];
+	const p0 = playClip({ id: 'c9000', duration: 5 }, null, (why) => wdLate.push(why));
+	const a0 = created[created.length - 1];
+	for (let i = 0; i < 9; i++) tickOnce(1000);
+	a0.fire('playing');
+	a0.currentTime = 1;
+	tickOnce(1000);
+	tickOnce(1000);
+	check('已经开口就不按启动预算判超时', wdLate.length === 0, JSON.stringify(wdLate));
+	a0.ended = true;
+	a0.paused = true;
+	a0.fire('pause');
+	a0.fire('ended');
+	await p0;
+
+	// 5.1 一直没开口：10 秒到点结算一次并释放 Promise
+	wdNow = 1_000_000;
+	intervals.clear();
+	let wdStart = [];
+	const p5 = playClip({ id: 'c9001', duration: 2 }, null, (why) => wdStart.push(why));
+	for (let i = 0; i < 9; i++) tickOnce(1000);
+	check('启动预算内不判超时', wdStart.length === 0, `events=${wdStart.length}`);
+	tickOnce(1000);
+	check('10 秒仍没开口才按超时结算', wdStart.length === 1 && wdStart[0] === 'timeout', JSON.stringify(wdStart));
+	await p5;
+	tickOnce(5000);
+	check('启动超时只结算一次', wdStart.length === 1);
+	check('启动超时后看门狗已解除', intervals.size === 0, `intervals=${intervals.size}`);
+
+	// 5.2 长音频持续有进展：duration=Infinity 也不误杀
+	wdNow = 1_000_000;
+	intervals.clear();
+	let wdLong = [];
+	const p6 = playClip({ id: 'c9002', duration: Infinity }, null, (why) => wdLong.push(why));
+	const a6 = created[created.length - 1];
+	a6.fire('playing');
+	for (let i = 1; i <= 40; i++) {
+		a6.currentTime = i * 0.75;
+		tickOnce(1000);
+	}
+	check('duration=Infinity 时持续有进展不判卡死', wdLong.length === 0, JSON.stringify(wdLong));
+	a6.ended = true;
+	a6.paused = true;
+	a6.fire('pause');
+	a6.fire('ended');
+	await p6;
+	check('长音频自然结束仍按 ended 结算', wdLong.length === 1 && wdLong[0] === 'ended', JSON.stringify(wdLong));
+
+	// 5.3 开口后位置不动：满 5 秒按 timeout 结算，并停掉实例
+	wdNow = 1_000_000;
+	intervals.clear();
+	let wdStall = [];
+	const p7 = playClip({ id: 'c9003', duration: 9 }, null, (why) => wdStall.push(why));
+	const a7 = created[created.length - 1];
+	a7.fire('playing');
+	a7.currentTime = 0.4;
+	tickOnce(1000);
+	check('位置有推进时重置停滞计时', wdStall.length === 0);
+	for (let i = 0; i < 4; i++) tickOnce(1000);
+	check('停滞 4 秒还不判', wdStall.length === 0, JSON.stringify(wdStall));
+	tickOnce(1000);
+	check('停滞满 5 秒按 timeout 结算', wdStall.length === 1 && wdStall[0] === 'timeout', JSON.stringify(wdStall));
+	await p7;
+	check('超时顺手停掉这个实例', a7.paused === true);
+	a7.pause();
+	check('超时后晚到的 pause 被幂等闸挡住', wdStall.length === 1, JSON.stringify(wdStall));
+
+	// 5.4 进程挂起恢复：那段空白不算卡死，先给一整窗再判
+	wdNow = 1_000_000;
+	intervals.clear();
+	let wdResume = [];
+	const p8 = playClip({ id: 'c9004', duration: 30 }, null, (why) => wdResume.push(why));
+	const a8 = created[created.length - 1];
+	a8.fire('playing');
+	a8.currentTime = 2;
+	tickOnce(1000);
+	tickOnce(12000);
+	check('挂起恢复后先给观察窗口', wdResume.length === 0, JSON.stringify(wdResume));
+	tickOnce(2000);
+	tickOnce(2000);
+	check('观察窗口内不误杀', wdResume.length === 0, JSON.stringify(wdResume));
+	tickOnce(2000);
+	check('观察窗口过后仍无进展才结算', wdResume.length === 1 && wdResume[0] === 'timeout', JSON.stringify(wdResume));
+	await p8;
+
+	// 5.5 看门狗原语：开口时刻与「结算后立刻解除」由它自己保证，
+	// 不能全靠外面的 done 顺手解除——那只是第二道保险。
+	const armWatchdog = new Function(
+		'setInterval', 'clearInterval', 'Date',
+		watchdogSrc + '\nreturn armPlaybackWatchdog;'
+	)(fakeSetInterval, fakeClearInterval, FakeDate);
+	function wdAudio() {
+		const l = {};
+		return {
+			currentTime: 0,
+			addEventListener(t, fn) { l[t] = fn; },
+			fire(t) { if (l[t] && l[t]) l[t](); },
+		};
+	}
+
+	// 开口晚时，停滞计时从开口那一刻算，而不是从 arm 算
+	wdNow = 3_000_000;
+	intervals.clear();
+	let lateReason = [];
+	const aLate = wdAudio();
+	armWatchdog(aLate, (why) => lateReason.push(why));
+	tickOnce(1000);
+	tickOnce(1000);
+	tickOnce(1000);
+	aLate.fire('playing'); // t0 + 3000 才开口
+	tickOnce(1000);
+	tickOnce(1000);
+	tickOnce(1000);
+	tickOnce(1000);
+	check('停滞从开口那一刻起算', lateReason.length === 0, JSON.stringify(lateReason));
+	tickOnce(1000);
+	check('开口满 5 秒没有进展才判', lateReason.length === 1 && lateReason[0] === 'stall', JSON.stringify(lateReason));
+
+	// 启动超时：判完立刻解除，不留下定时器
+	wdNow = 3_000_000;
+	intervals.clear();
+	let startReason = [];
+	const aStart = wdAudio();
+	armWatchdog(aStart, (why) => startReason.push(why));
+	for (let i = 0; i < 10; i++) tickOnce(1000);
+	check('满 10 秒判 nostart', startReason.length === 1 && startReason[0] === 'nostart', JSON.stringify(startReason));
+	check('判完当场解除定时器', intervals.size === 0, `intervals=${intervals.size}`);
+	for (let i = 0; i < 5; i++) tickOnce(1000);
+	check('解除后不再重复判', startReason.length === 1, JSON.stringify(startReason));
+
+	// 停滞超时：同样当场解除
+	wdNow = 3_000_000;
+	intervals.clear();
+	let stallReason = [];
+	const aStall = wdAudio();
+	const disarmStall = armWatchdog(aStall, (why) => stallReason.push(why));
+	aStall.fire('playing');
+	for (let i = 0; i < 5; i++) tickOnce(1000);
+	check('开口后满 5 秒判 stall', stallReason.length === 1 && stallReason[0] === 'stall', JSON.stringify(stallReason));
+	check('停滞判完当场解除定时器', intervals.size === 0, `intervals=${intervals.size}`);
+	disarmStall();
+	check('重复解除不抛错也不重复判', stallReason.length === 1, JSON.stringify(stallReason));
+
+	// 5.6 切片入口：超时之后实例自己迟到的 playing，不能再点字幕
+	wdNow = 5_000_000;
+	intervals.clear();
+	let lateStart = 0;
+	let lateEnd = [];
+	const p9 = playClip({ id: 'c9005', duration: 3 }, () => { lateStart += 1; }, (why) => lateEnd.push(why));
+	const a9 = created[created.length - 1];
+	for (let i = 0; i < 10; i++) tickOnce(1000);
+	check('切片超时按 timeout 结算', lateEnd.length === 1 && lateEnd[0] === 'timeout', JSON.stringify(lateEnd));
+	await p9;
+	a9.fire('playing');
+	check('超时后迟到的 playing 不点字幕', lateStart === 0, `start=${lateStart}`);
+
+	// 5.7 原声入口：整套依赖注入，跑真实 playFileLine
+	const fStart = src.indexOf('  function playFileLine(line, withBubble) {');
+	const fEnd = src.indexOf('  function playLine(line, withBubble, shouldSpeak) {');
+	check('能切出 playFileLine', fStart >= 0 && fEnd > fStart);
+	const fileState = { bubbles: 0, tails: 0, closes: 0, last: null };
+	const mkPlayFile = new Function(
+		'Audio', 'OFFICIAL_BASE', 'effectiveVolume', 'setTimeout', 'clearTimeout', 'console',
+		'lineFileOf', 'lineDurOf', 'subtitleOf', 'lineSegsOf', 'lockLine', 'stopAudio', 'enqueue',
+		'showBubble', 'ownBubbleTake', 'holdBubbleTail', 'endOwnBubble', 'normChars',
+		'voiceLang', 'subLang', 'setInterval', 'clearInterval', 'Date',
+		'var speaking = false; var playToken = 0; var current = null;\n' +
+		'var officialUnavailable = false; var lastText = ""; var lastAt = 0;\n' +
+		'var fileTimers = [];\n' +
+		'function clearFileTimers() { fileTimers.length = 0; }\n' +
+		watchdogSrc + '\n' +
+		src.slice(fStart, fEnd) +
+		'\nreturn { play: playFileLine, official: function () { return officialUnavailable; },' +
+		' timers: function () { return fileTimers.length; } };'
+	)(
+		AudioCtor, 'voice/', () => 1, (fn, ms) => ({ fn, ms }), () => {}, { warn() {} },
+		() => 'l1.ogg', () => 2, () => '字幕', () => [['', 'ab'], ['', 'cd']],
+		() => {}, () => {},
+		(fn) => { const p = fn(); fileState.last = p; return p; },
+		(text, ms, whisper) => { fileState.bubbles += 1; return true; },
+		7,
+		() => { fileState.tails += 1; },
+		() => { fileState.closes += 1; },
+		(t) => String(t || '').replace(/\s/g, '').length,
+		'zh', 'zh', fakeSetInterval, fakeClearInterval, FakeDate
+	);
+
+	// 原声正常路径：开口才排字幕，自然结束留尾巴
+	wdNow = 5_100_000;
+	intervals.clear();
+	fileState.tails = 0; fileState.closes = 0;
+	mkPlayFile.play({ id: 'L2' }, true);
+	const fb = created[created.length - 1];
+	check('原声开口前不排字幕', mkPlayFile.timers() === 0, `timers=${mkPlayFile.timers()}`);
+	fb.fire('playing');
+	check('原声开口后按切片数排字幕', mkPlayFile.timers() === 2, `timers=${mkPlayFile.timers()}`);
+	fb.ended = true;
+	fb.fire('ended');
+	await fileState.last;
+	check('原声自然结束留尾巴', fileState.tails === 1 && fileState.closes === 0,
+		`tails=${fileState.tails} closes=${fileState.closes}`);
+
+	// 原声超时：晚到的 playing / ended / pause / error 全部不能再有副作用
+	wdNow = 5_200_000;
+	intervals.clear();
+	fileState.tails = 0; fileState.closes = 0; fileState.bubbles = 0;
+	mkPlayFile.play({ id: 'L3' }, true);
+	const fc = created[created.length - 1];
+	for (let i = 0; i < 10; i++) tickOnce(1000);
+	check('原声没开口也按启动预算结算', fileState.closes === 1, `closes=${fileState.closes}`);
+	await fileState.last;
+	fc.fire('playing');
+	check('原声超时后迟到的 playing 不排字幕', mkPlayFile.timers() === 0, `timers=${mkPlayFile.timers()}`);
+	fc.fire('ended');
+	check('原声超时后迟到的 ended 不加尾巴', fileState.tails === 0, `tails=${fileState.tails}`);
+	fc.fire('pause');
+	check('原声超时后迟到的 pause 不再收气泡', fileState.closes === 1, `closes=${fileState.closes}`);
+	fc.fire('error');
+	check('原声超时后迟到的 error 不否决官方原声', mkPlayFile.official() === false);
 
 	// ---------- 切出 endOwnBubble ----------
 	const eStart = src.indexOf('  function endOwnBubble(take, text) {');
@@ -229,6 +476,15 @@ const playClip = new Function(
 	check('playClip 把结束原因交给收尾', /onEnd\(why \|\| ''\);/.test(src) && /done\(natural \? 'ended' : 'pause'\)/.test(src) && /done\('error'\)/.test(src));
 	check('自然结束的 pause 走播完语义', /var natural = audio\.ended === true/.test(src));
 	check('进队列时再问一次该不该说', /if \(typeof shouldSpeak === 'function' && !shouldSpeak\(\)\) return null;/.test(playLineBody));
+
+	check('playClip 接上看门狗', /watchdog = armPlaybackWatchdog\(audio, function \(\) \{\n        done\('timeout'\)/.test(src));
+	check('原声接上看门狗', /watchdog = armPlaybackWatchdog\(audio, function \(\) \{\n          if \(settled\) return;\n          endOwnBubble\(take\);/.test(src));
+	check('看门狗判据是「没有进展」而不是总时长', /if \(now - lastProgressAt >= WATCHDOG_STALL_MS\)/.test(src) && /if \(pos > lastPos \+ 0\.05\)/.test(src));
+	check('启动预算 10 秒、停滞阈值 5 秒', /var WATCHDOG_START_MS = 10000;/.test(src) && /var WATCHDOG_STALL_MS = 5000;/.test(src));
+	check('挂起恢复有观察窗口', /if \(gap > WATCHDOG_RESUME_MS\)/.test(src));
+	check('切片入口先过 settled 闸', /if \(settled\) return;\n          if \(token !== playToken\) return;/.test(src));
+	check('原声入口先过 settled 闸', /if \(subsStarted \|\| settled\) return;/.test(src));
+	check('原声终态先过 settled 再留尾巴', /if \(settled\) return;\n          holdBubbleTail\(take\);/.test(src));
 
 	clearTimeout(safety);
 	const failed = results.filter((r) => !r.ok);

@@ -383,6 +383,70 @@
     return out.slice(0, MAX_CLIPS);
   }
 
+  /* 播放看门狗：解码卡住 / 进程挂起时，音频既不给 pause 也不给 ended。
+     没有它，队列会永远停在当前这一句，后面的台词全堵住。
+     判据不是「过了多久」，而是「一段时间内有没有播放进展」：
+     长音频、慢机器、duration === Infinity 都能正常播完，不误杀。 */
+  var WATCHDOG_START_MS = 10000;   // 从 play() 起一直没有 playing，才算真的起不来
+  var WATCHDOG_STALL_MS = 5000;    // 开口后，currentTime 这么久没推进才算卡死
+  var WATCHDOG_TICK_MS = 1000;
+  var WATCHDOG_RESUME_MS = 3000;   // 检查间隔突然变长 = 进程刚从挂起里醒来
+
+  /**
+   * 给一个播放实例挂看门狗，返回解除函数。到点时 onTimeout 只调一次。
+   */
+  function armPlaybackWatchdog(audio, onTimeout) {
+    var started = false;
+    var calledAt = Date.now();
+    var lastPos = 0;
+    var lastProgressAt = calledAt;
+    var lastTickAt = calledAt;
+    var closed = false;
+    var timer = null;
+    function disarm() {
+      if (closed) return;
+      closed = true;
+      if (timer !== null) clearInterval(timer);
+      timer = null;
+    }
+    audio.addEventListener('playing', function () {
+      if (closed) return;
+      started = true;
+      lastProgressAt = Date.now();
+    }, { once: true });
+    timer = setInterval(function () {
+      if (closed) return;
+      var now = Date.now();
+      var gap = now - lastTickAt;
+      lastTickAt = now;
+      var pos = 0;
+      try { pos = audio.currentTime || 0; } catch (e) { pos = 0; }
+      /* 进程刚从挂起里回来：挂起那段空白不算卡死，位置重读一遍，重新观察一整窗。 */
+      if (gap > WATCHDOG_RESUME_MS) {
+        lastPos = pos;
+        lastProgressAt = now;
+        return;
+      }
+      if (pos > lastPos + 0.05) {
+        lastPos = pos;
+        lastProgressAt = now;
+      }
+      if (!started) {
+        if (now - calledAt >= WATCHDOG_START_MS) {
+          disarm();
+          onTimeout('nostart');
+        }
+        return;
+      }
+      if (now - lastProgressAt >= WATCHDOG_STALL_MS) {
+        disarm();
+        onTimeout('stall');
+      }
+    }, WATCHDOG_TICK_MS);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+    return disarm;
+  }
+
   // ---------- 播放 ----------
   var current = null;
   var playToken = 0;
@@ -432,9 +496,11 @@
       current = audio;
       speaking = true;
       var settled = false;
+      var watchdog = null;
       var done = function (why) {
         if (settled) return;
         settled = true;
+        if (watchdog) watchdog();
         if (token === playToken) {
           speaking = false;
           current = null;
@@ -448,6 +514,9 @@
          入队与 loadedmetadata 都可能更早，字幕要贴住这一段。 */
       if (typeof onStart === 'function') {
         audio.addEventListener('playing', function () {
+          /* 超时结算之后才等到 playing：这一句已经放弃了，不能再点字幕 /
+             起气泡。看门狗只拦队列，拦不住实例自己迟到的事件。 */
+          if (settled) return;
           if (token !== playToken) return;
           try { onStart(); } catch (e) { /* ignore */ }
         }, { once: true });
@@ -464,6 +533,12 @@
           || (isFinite(audio.duration) && audio.duration > 0 && audio.currentTime >= audio.duration - 0.005);
         done(natural ? 'ended' : 'pause');
       }, { once: true });
+      /* 卡死兜底：既没有 pause 也没有 ended 时按超时结算一次，把队列放出来。
+         先结算再停实例——pause 事件晚到，正好被上面的幂等闸挡掉。 */
+      watchdog = armPlaybackWatchdog(audio, function () {
+        done('timeout');
+        try { audio.pause(); } catch (e) { /* ignore */ }
+      });
       var p = audio.play();
       if (p && typeof p.catch === 'function') {
         p.catch(function (error) {
@@ -533,9 +608,11 @@
         var settled = false;
         var take = 0;
         var subsStarted = false;
+        var watchdog = null;
         var finish = function () {
           if (settled) return;
           settled = true;
+          if (watchdog) watchdog();
           if (token === playToken) {
             speaking = false;
             current = null;
@@ -546,7 +623,7 @@
         /* 字幕从「真正开始出声」起算：排在队列里那一下可能还没轮到这一句，
            按入队时刻排定时器会让这一句的字幕提前盖到上一句头上。 */
         var startSubs = function () {
-          if (subsStarted) return;
+          if (subsStarted || settled) return;
           subsStarted = true;
           if (withBubble === false || token !== playToken) return;
           var weights = segs.map(function (seg) { return Math.max(1, normChars(seg[1])); });
@@ -566,26 +643,39 @@
         };
         audio.addEventListener('playing', startSubs, { once: true });
         audio.addEventListener('ended', function () {
-          /* 原声一句一个文件：ended 就是这一句念完了，气泡再陪一会儿再收。 */
+          /* 原声一句一个文件：ended 就是这一句念完了，气泡再陪一会儿再收。
+             终态副作用也要先过 settled 闸——超时结算后晚到的 ended 不能再加尾巴。 */
+          if (settled) return;
           holdBubbleTail(take);
           finish();
         }, { once: true });
         audio.addEventListener('error', function () {
           // 官方原声取不到（外置目录缺失/未下载/路由 404）：标记一次，后续回退包内切片，
           // 至少不会出现「气泡在、嘴巴在动、就是没声音」。
+          // 超时已经结算过的实例晚到报错，不能把官方原声一票否决。
+          if (settled) return;
           officialUnavailable = true;
           console.warn('[columbina-voice] 官方原声加载失败，回退切片：' + (OFFICIAL_BASE + file));
           finish();
         }, { once: true });
         audio.addEventListener('pause', function () {
           /* 自然播完的 pause 后面紧跟 ended，交给 ended 收尾（留阅读余量）；
-             真取消（用户按停、切显示模式）立刻收掉自己那口气泡。 */
+             真取消（用户按停、切显示模式）立刻收掉自己那口气泡。
+             已经结算过的实例，这一下 pause 是迟到的回声，什么都不做。 */
+          if (settled) return;
           var natural = audio.ended === true
             || (isFinite(audio.duration) && audio.duration > 0 && audio.currentTime >= audio.duration - 0.005);
           if (!natural) endOwnBubble(take);
           finish();
         }, { once: true });
 
+        /* 卡死兜底：既没有 pause 也没有 ended 时，立刻收掉自己的气泡并放行队列。 */
+        watchdog = armPlaybackWatchdog(audio, function () {
+          if (settled) return;
+          endOwnBubble(take);
+          finish();
+          try { audio.pause(); } catch (e) { /* ignore */ }
+        });
         var p = audio.play();
         if (p && typeof p.catch === 'function') {
           p.catch(function (error) {
