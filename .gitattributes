@@ -2,6 +2,7 @@
 
 # 运行入口的源码切片测试依赖 LF 换行。
 /lib/index.js text eol=lf
+/lib/voice-prefs-lock.js text eol=lf
 /lib/client.js text eol=lf
 /test/**/*.cjs text eol=lf
 
