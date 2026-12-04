@@ -209,6 +209,24 @@ aNew.paused = false;
 aNew.fire('playing');
 check('playing re-shows the bubble', sub().classList.contains('is-on'));
 
+// 8b. 兜底字幕收起后，旧音频迟到的 playing 不许重新点亮（6.2sol 第二十九批复核 4）
+const aLate = makeAudio();
+aLate.duration = 5;
+api.trackWhisperSubtitleAudio(aLate, repeatText, newTake);
+api.hideWhisperSubtitle();
+check('late playing baseline hidden', !sub().classList.contains('is-on'));
+aLate.__webGuardCancelled = true;
+aLate.paused = false;
+aLate.fire('playing');
+check('cancelled audio playing does not re-show', !sub().classList.contains('is-on'));
+const aPause = makeAudio();
+aPause.duration = 5;
+api.trackWhisperSubtitleAudio(aPause, repeatText, newTake);
+api.hideWhisperSubtitle();
+aPause.paused = true;
+aPause.fire('playing');
+check('paused audio playing does not re-show', !sub().classList.contains('is-on'));
+
 // 9. 收尾只结算一次：pause 紧跟 ended 不会把下一句误伤
 aNew.paused = true;
 aNew.ended = true;

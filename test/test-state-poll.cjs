@@ -1,0 +1,98 @@
+// 长轮询维护版：挂起时长、取状态硬超时、桥接兜底定时器
+const fs = require('fs');
+const path = require('path');
+const root = path.join(__dirname, '..');
+const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8').replace(/\r\n/g, '\n');
+const deadline = require('./_deadline.cjs');
+const client = read('lib/client.js');
+const constants = read('runtime/electron-helper/constants.js');
+const events = read('runtime/electron-helper/events.js');
+const main = read('runtime/electron-helper/main.js');
+
+const results = [];
+function check(name, cond, extra) {
+	results.push({ name, ok: !!cond });
+	console.log((cond ? 'PASS ' : 'FAIL ') + name + (extra ? ' — ' + extra : ''));
+}
+
+// 1. 两端挂起时长一致，先 5 秒；宿主上限仍是 10 秒
+check('网页长轮询挂起 5 秒', /const STATE_WAIT_MS = 5e3;/.test(client));
+check('桌面长轮询挂起 5 秒', /const STATE_WAIT_MS = 5000;/.test(constants));
+check('宿主上限仍是 10 秒', /const MAX_STATE_WAIT_MS = 10 \* 1e3;/.test(read('lib/index.js')));
+
+// 2. 桌面单拍有硬预算，桥接回调丢失时不干等 45 秒
+check('桌面单拍硬预算 = 挂起 + 5 秒', /const STATE_POLL_HARD_MS = STATE_WAIT_MS \+ 5000;/.test(constants));
+check('桌面取状态用 Promise.race 限时', /Promise\.race\(\[\s*\n\s*S\.fetchState\(\s*\n\s*STATE_URL,/.test(events));
+check('硬预算真的进了 race 的第二路', /const hard = new Promise\(\(resolve\) => \{ guard = setTimeout\(\(\) => resolve\(null\), STATE_POLL_HARD_MS\); \}\);/.test(events) && /\n\s*hard,\n/.test(events));
+check('race 结算后清掉兜底定时器', /finally \{[\s\S]{0,200}if \(guard\) clearTimeout\(guard\);/.test(events));
+check('bridge 应答会清掉 45 秒兜底定时器', /if \(p\.timer\) clearTimeout\(p\.timer\);/.test(main) &&
+	/bridgePending\.set\(id, \{ resolve, reject, timer \}\);/.test(main));
+
+// 3. 网页 fetchState 的硬超时：切出来当场跑
+const start = client.indexOf('function normLeaf(');
+const end = client.indexOf('/** 遍历 S 的所有叶子');
+check('能切出取状态实现', start > 0 && end > start);
+const stateSrc = client.slice(start, end);
+
+let abortCount = 0;
+let hardTimer = null;
+let cleared = 0;
+let sawSignal = false;
+const FakeAC = function () {
+	const signal = { aborted: false, onabort: null };
+	this.signal = signal;
+	this.abort = () => {
+		if (signal.aborted) return;
+		signal.aborted = true;
+		abortCount += 1;
+		if (typeof signal.onabort === "function") signal.onabort(new Error("aborted"));
+	};
+};
+const fakeSetTimeout = (fn, ms) => { hardTimer = { fn, ms }; return 7; };
+const fakeClearTimeout = () => { cleared += 1; hardTimer = null; };
+function makeFetchState(fetchImpl) {
+	return new Function('fetch', 'AbortController', 'setTimeout', 'clearTimeout',
+		stateSrc + '\nreturn fetchState;')(fetchImpl, FakeAC, fakeSetTimeout, fakeClearTimeout);
+}
+
+(async function run() {
+	deadline.arm(20000, 'state-poll 用例（有 Promise 没结算）');
+	const hangFetch = (url, init) => new Promise((resolve, reject) => {
+		/* 只认自己收到的 init.signal：代码里漏传 signal 时必须真的挂死，而不是被假 abort 顺手 reject */
+		if (init && init.signal) {
+			sawSignal = true;
+			init.signal.onabort = () => reject(new Error("aborted"));
+		}
+	});
+	const fetchState = makeFetchState(hangFetch);
+	const pending = fetchState('/state', { since: 3, timeoutMs: 5000 });
+	check('取状态把中止信号传给 fetch', sawSignal === true);
+	check('取状态按挂起时长 + 8 秒设硬预算', hardTimer !== null && hardTimer.ms === 13000, hardTimer && String(hardTimer.ms));
+	hardTimer.fn();
+	const failed = await pending;
+	check('连接不结算时按失败返回', failed === null && abortCount === 1, `abort=${abortCount}`);
+	check('超时后清掉预算定时器', cleared === 1, `cleared=${cleared}`);
+
+	rejectFn = null;
+	hardTimer = null;
+	cleared = 0;
+	const okFetch = (url, init) => {
+		if (init && init.signal) sawSignal = true;
+		return Promise.resolve({
+		ok: true,
+		json: async () => ({
+			counter: 9,
+			sections: { balance: { counter: 1, data: { x: 1 } } },
+			pets: { main: { say: { counter: 2, data: { text: 'hi' } } } },
+			}),
+		});
+	};
+	const fetchOk = makeFetchState(okFetch);
+	const s = await fetchOk('/state');
+	check('正常回包仍按叶子规范化', !!s && s.counter === 9 && s.pets.main.say.data.text === 'hi');
+	check('正常回包也清掉预算定时器', cleared === 1 && hardTimer === null, `cleared=${cleared}`);
+
+	deadline.disarm();
+	const bad = results.filter((r) => !r.ok);
+	require('./_done.cjs')(results.length - bad.length, bad.length);
+})();

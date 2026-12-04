@@ -114,7 +114,7 @@ function tick() { const cbs = [...rafs.values()]; rafs.clear(); for (const cb of
 function advance(ms) { now += ms; for (const [id, t] of [...timers]) if (t.at <= now) { timers.delete(id); t.fn(); } }
 
 const api = new Function('document', 'window', code +
-  '\nreturn { showWhisperSubtitle, hideWhisperSubtitle, extendWhisperSubtitle, clearWhisperSubtitleOverlay };')(doc, win);
+  '\nreturn { showWhisperSubtitle, hideWhisperSubtitle, extendWhisperSubtitle, clearWhisperSubtitleOverlay, trackWhisperSubtitleAudio };')(doc, win);
 
 const results = [];
 function check(name, cond, extra) {
@@ -295,8 +295,195 @@ rootA.isConnected = false;
 check('B unmount clear removes its own subtitle',
   api.clearWhisperSubtitleOverlay(tokenB) === true && body.children[0].children.length === 0);
 
-const failed = results.filter((r) => !r.ok);
-require('./_done.cjs')(results.length - failed.length, failed.length);
+// 10. 旧音频收尾不能撤掉新字幕的定时器与跟随（旧实例不是当前浮层的 owner）
+function makeFakeAudio() {
+  const ls = new Map();
+  const a = {
+    duration: 9, currentTime: 0, paused: true, ended: false,
+    addEventListener(t, fn) { if (!ls.has(t)) ls.set(t, []); ls.get(t).push(fn); },
+    fire(t) { for (const fn of ls.get(t) || []) fn(); },
+  };
+  return a;
+}
+api.showWhisperSubtitle('A 的声音', 9000);
+const subA = body.children[0].children[0];
+const takeA = subA.__take;
+api.showWhisperSubtitle('B 的字幕', 9000);
+const audA = makeFakeAudio();
+check('旧音频接入字幕跟踪', api.trackWhisperSubtitleAudio(audA, 'A 的声音', takeA) === true);
+audA.fire('pause');
+advance(4500);
+check('旧音频收尾后新字幕仍在', body.children[0].children.length === 1 &&
+  body.children[0].children[0].classList.contains('is-on'));
+advance(4600);
+check('新字幕按自己的截止时间收起', body.children[0].children.length === 1 &&
+  !body.children[0].children[0].classList.contains('is-on'));
 
-console.log(`\n${results.length - failed.length}/${results.length} passed`);
-if (failed.length) process.exit(1);
+// 11. 双卡卸载接线：执行真实的卡片清理回调，A 卸载不能带走 B 的字幕与展示资格
+// 6.2sol 第九批复核 1：保留零依赖，用假 DOM + 轻量 Hook 桩跑实际清理回调；真实 React 生命周期顺序留给真机
+const cardMark = src.indexOf('const g = webCardShowRef.current;');
+const effectStart = src.lastIndexOf('useEffect(() => {', cardMark);
+const effectMarker = '}, []);';
+const effectEnd = src.indexOf(effectMarker, cardMark) + effectMarker.length;
+check('能切出卡片卸载清理 effect', effectStart > 0 && effectEnd > effectStart, `${effectStart}/${effectEnd}`);
+const effectSrc = src.slice(effectStart, effectEnd);
+// useEffect 桩：立刻执行外层 effect，拿到它返回的里层清理函数
+function runCardCleanup(currentShowGen, refGen) {
+  const rec = { drop: 0, stop: 0, bump: 0, gen: currentShowGen, timersCleared: 0 };
+  const warmup = { current: 4242 };
+  const warmed = { current: true };
+  const owns = (g) => g != null && g === rec.gen;
+  const bump = () => { rec.bump += 1; rec.gen += 1; return rec.gen; };
+  let cleanup = null;
+  const run = new Function('useEffect', 'webCardShowRef', 'ownsWebWeatherShow', 'bumpWebWeatherShow', 'webDropStaleAudio', 'stopWebVoice', 'wvWarmupRef', 'wvWarmedRef', 'window', 'wvMountedRef',
+    effectSrc + '\nreturn null;');
+  run((fn) => { cleanup = fn(); }, { current: refGen }, owns, bump,
+    () => { rec.drop += 1; }, () => { rec.stop += 1; }, warmup, warmed,
+    { setTimeout: () => 0, clearTimeout: () => { rec.timersCleared += 1; }, clearInterval: () => {} }, { current: true });
+  cleanup();
+  rec.warmup = warmup.current;
+  rec.warmed = warmed.current;
+  return rec;
+}
+// B 卡（展示号 10）正在显示字幕
+const rootB2 = makeEl('div');
+rootB2.isConnected = true;
+rootB2._rect = { left: 40, top: 60, width: 200, height: 300 };
+rootB2.style.setProperty('--dsh-pet-size', '200px');
+rootB2.style.setProperty('--dsh-pet-font-bubble', '20px');
+const tokenB2 = {};
+api.showWhisperSubtitle('B 卡接管中的字幕', 9000, void 0, void 0, void 0, tokenB2, rootB2);
+check('B 卡字幕已上浮层', body.children[0].children.length === 1 && body.children[0].children[0].classList.contains('is-on'));
+// A 卡（展示号 9，已被 B 顶掉）卸载：只允许撤销自己仍有效的那张
+const recA = runCardCleanup(10, 9);
+check('A 的清理确实跑了', recA.drop === 1 && recA.stop === 1, `drop=${recA.drop}/stop=${recA.stop}`);
+check('A 卸载不翻掉 B 的展示号', recA.bump === 0 && recA.gen === 10, `bump=${recA.bump}/gen=${recA.gen}`);
+check('A 卸载后 B 的字幕还在', body.children[0].children.length === 1 && body.children[0].children[0].classList.contains('is-on'));
+check('卸载清理也收掉旧卡的热身（6.2sol 第十一批复核 2）',
+  effectSrc.indexOf('if (wvWarmupRef.current) window.clearTimeout(wvWarmupRef.current);') >= 0 &&
+  effectSrc.indexOf('wvWarmedRef.current = false;') >= 0);
+check('A 卸载后它的清理确实收掉了热身定时器', recA.timersCleared === 1 && recA.warmup === 0 && recA.warmed === false,
+  `clear=${recA.timersCleared}/warm=${recA.warmup}/${recA.warmed}`);
+// B 自己卸载：仍持有效号，才翻号并摘自己的字幕
+const recB = runCardCleanup(10, 10);
+check('B 卸载撤销自己的展示资格', recB.bump === 1 && recB.gen === 11, `bump=${recB.bump}/gen=${recB.gen}`);
+check('B 卸载后可以摘掉自己的字幕', api.clearWhisperSubtitleOverlay(tokenB2) === true);
+check('碎碎念排程与热身收尾共用依赖，城市更新都不重排',
+  (src.match(/\}, \[cfg\.display, wvReady\]\);/g) || []).length === 1 &&
+  (src.match(/\}, \[cfg\.display, wvReady, wvLoaded\]\);/g) || []).length === 1);
+
+// 12. 双卡两向：真实播报回调 + 真实卸载清理（6.2sol 第十批复核 3）
+async function dualCardChecks() {
+const deferred = () => { let resolve; const p = new Promise((r) => { resolve = r; }); return { p, resolve }; };
+const showGenStart = src.indexOf('let webWeatherShowGen = 0;');
+const showGenLine = 'const ownsWebWeatherShow = (gen) => gen != null && gen === webWeatherShowGen;';
+const showGenEnd = src.indexOf(showGenLine, showGenStart) + showGenLine.length;
+const genFn = new Function(src.slice(showGenStart, showGenEnd) + '\nreturn { bumpWebWeatherShow, ownsWebWeatherShow };')();
+const speakStart = src.indexOf('const speakWebWeather = async () => {');
+const speakEnd = src.indexOf('const applyWebSkin = (id, opts) => {');
+check('能切出天气播报实现', speakStart > 0 && speakEnd > speakStart, `${speakStart}/${speakEnd}`);
+const speakSrc = src.slice(speakStart, speakEnd);
+
+function makeCard(menu) {
+  const rec = { whisper: [], voices: 0, pending: [], drops: 0, cityTick: 0 };
+  const timers = [];
+  const timerMs = [];
+  const fireTimers = () => { for (const fn of timers.splice(0)) fn(); };
+  const webCardShowRef = { current: null };
+  const speak = new Function(
+    'webCardShowRef', 'webDropStaleAudio', 'wvPrefsRef', 'webThinkingText', 'triggerWhisper',
+    'webFetchWeather', 'bumpWebWeatherShow', 'ownsWebWeatherShow', 'webCityRef', 'bumpWvCity', 'webWeatherSummary',
+    'WEB_WEATHER_LABELS', 'webAutoVoice', 'window', 'webFailText', 'webLocatedText', 'webLocatedNoForecastText',
+    speakSrc + '\nreturn speakWebWeather;'
+  )(
+    webCardShowRef,
+    () => { rec.drops += 1; },
+    { current: { subLang: 'zh', voiceLang: 'zh' } },
+    () => '让我看看今天的天气…',
+    (t) => rec.whisper.push(t),
+    () => { const d = deferred(); rec.pending.push(d); return d.p; },
+    genFn.bumpWebWeatherShow,
+    genFn.ownsWebWeatherShow,
+    menu,
+    () => { rec.cityTick += 1; },
+    (w) => (w.city || '') + ' 晴',
+    { 0: 'clear' },
+    (_src, _scene, _label, guard) => { if (typeof guard !== 'function' || !guard()) return; rec.voices += 1; },
+    { setTimeout: (fn, ms) => { timers.push(fn); timerMs.push(ms); return timers.length; }, clearTimeout: () => {}, clearInterval: () => {} },
+    () => '问不到天气',
+    (city) => '已定位到' + city,
+    (city) => '已定位到' + city + '，暂时取不到天气预报'
+  );
+  const unmount = () => {
+    let cleanup = null;
+    new Function('useEffect', 'webCardShowRef', 'ownsWebWeatherShow', 'bumpWebWeatherShow', 'webDropStaleAudio', 'stopWebVoice', 'wvWarmupRef', 'wvWarmedRef', 'window', 'wvMountedRef',
+      effectSrc + '\nreturn null;')(
+      (fn) => { cleanup = fn(); },
+      webCardShowRef, genFn.ownsWebWeatherShow, genFn.bumpWebWeatherShow,
+      () => { rec.drops += 1; }, () => {},
+      { current: 0 }, { current: false },
+      { setTimeout: () => 0, clearTimeout: () => {}, clearInterval: () => {} },
+      { current: true }
+    );
+    cleanup();
+  };
+  return { speak, unmount, rec, webCardShowRef, fireTimers, timerMs };
+}
+const menu = { current: '' };
+const cardA = makeCard(menu);
+const cardB = makeCard(menu);
+const pA1 = cardA.speak();   // A 领 g1
+const pB1 = cardB.speak();   // B 领 g2，A 被顶掉
+cardA.unmount();             // A 卸载：自己不持有效号，不翻号
+const gw1 = { city: 'Shanghai', temp: 21, kind: 0 };
+cardA.rec.pending[0].resolve(gw1);
+await Promise.resolve();
+await Promise.resolve();
+cardA.fireTimers();
+check('A 卸载后它的晚回预报不再更新城市', menu.current !== 'Shanghai' || cardA.rec.whisper.indexOf('Shanghai 晴') < 0);
+cardB.rec.pending[0].resolve(gw1);
+await Promise.resolve();
+await Promise.resolve();
+check('A 卸载后 B 的晚回预报仍更新城市', menu.current === 'Shanghai', menu.current);
+check('B 的字幕照常弹出', cardB.rec.whisper.indexOf('Shanghai 晴') >= 0);
+cardB.fireTimers();
+check('B 在第 900ms 拿到播报机会', cardB.rec.voices === 1, `voices=${cardB.rec.voices}`);
+// 第 899ms 被新展示号接管：那个 900ms 回调不能再开口（6.2sol 第十一批复核 4）
+const cardE = makeCard(menu);
+cardE.speak();
+cardE.rec.pending[0].resolve({ city: 'Hangzhou', temp: 18, kind: 0 });
+await Promise.resolve();
+await Promise.resolve();
+check('E 的预报已显示', cardE.rec.whisper.indexOf('Hangzhou 晴') >= 0);
+genFn.bumpWebWeatherShow();
+check('900 ms 播报窗口按 900 ms 排队', cardE.timerMs.includes(900), JSON.stringify(cardE.timerMs));
+check('900 ms 前没有提前发声（撤号在定时器之前）', cardE.rec.voices === 0, String(cardE.rec.voices));
+cardE.fireTimers();
+check('被新展示号接管后，旧 900ms 回调不开口', cardE.rec.voices === 0, `voices=${cardE.rec.voices}`);
+// 第二向：B 卸载后，两卡的在途回包都不再更新
+const cardC = makeCard(menu);
+const cardD = makeCard(menu);
+const pC = cardC.speak();
+const pD = cardD.speak();
+const menuBefore = menu.current;
+const whisperBefore = cardD.rec.whisper.length;
+const whisperCBefore = cardC.rec.whisper.length;
+cardD.unmount();             // D 自己持有效号：翻号并撤销资格
+cardC.rec.pending[0].resolve({ city: 'Beijing', temp: 9, kind: 0 });
+cardD.rec.pending[0].resolve({ city: 'Beijing', temp: 9, kind: 0 });
+await Promise.all([pC, pD]);
+cardC.fireTimers();
+cardD.fireTimers();
+check('卸载后两卡的晚回预报都不更新城市', menu.current === menuBefore, menu.current);
+check('卸载后 C 的晚回预报不弹字幕', cardC.rec.whisper.length === whisperCBefore, String(cardC.rec.whisper.length));
+check('卸载后 D 的晚回预报不弹字幕', cardD.rec.whisper.length === whisperBefore);
+check('卸载后两卡的晚回预报都不再拿播报机会', cardC.rec.voices === 0 && cardD.rec.voices === 0,
+  `${cardC.rec.voices}/${cardD.rec.voices}`);
+
+}
+dualCardChecks().then(() => {
+  const failed = results.filter((r) => !r.ok);
+  require('./_done.cjs')(results.length - failed.length, failed.length);
+  console.log(`\n${results.length - failed.length}/${results.length} passed`);
+  if (failed.length) process.exit(1);
+});

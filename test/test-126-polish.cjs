@@ -53,7 +53,7 @@ function slice(src, startMarker, endMarker, from) {
     return { impl, calls };
   }
 
-  const HOME = 'C:/Users/xhy/.dsh';
+  const HOME = 'C:/Users/example/.dsh';
 
   // diagLog: true → 默认路径
   {
@@ -93,16 +93,12 @@ function slice(src, startMarker, endMarker, from) {
     ok(impl.apply('x') === '', '① 空白字符串应该按关闭处理');
   }
   {
-    // readJsonc 抛错时不能把整个插件拖垮
-    const impl = make(
-      () => {
-        throw new Error('bad jsonc');
-      },
-      () => HOME,
-      (...p) => p.join('/'),
-      { env: {} },
-    );
-    ok(impl.apply('x') === '', '① 配置读失败要静默关闭，不能外抛');
+    // 生产 readJsonc 把解析和读文件失败统一归为 undefined。
+    let config = { diagLog: true };
+    const impl = make(() => config, () => HOME, (...p) => p.join('/'), { env: {} });
+    const previous = impl.apply('x');
+    config = undefined;
+    ok(impl.apply('x') === previous, '① 配置读失败保留上一次生效的路径');
   }
 
   // 环境变量优先

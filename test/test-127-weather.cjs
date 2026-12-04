@@ -483,7 +483,7 @@ function buildPres({ city = 'Guangzhou', cached, holdGuangzhou = false, bridge =
     ok(/var myShow = bumpWeatherDisplay\(\);/.test(body), '⑭ 播报开头要领展示号');
     ok(/if \(!weatherDisplayOwned\(myShow\)\) return w;/.test(body), '⑭ 回包一到要先认号');
     ok(/if \(!weatherDisplayOwned\(myShow\)\) return;\n {14}var rest = bridgeMinMs/.test(body), '⑭ 延迟揭晓要认号');
-    ok(/playLine\(line, true, function \(\) \{ return weatherDisplayOwned\(myShow\); \}\);/.test(body), '⑭ 念台词时把展示号交给队列');
+    ok(body.includes("playLine(line, true, function () { return weatherDisplayOwned(myShow); }, manual ? 'after-current' : undefined);"), '⑭ 念台词时把展示号和手动排队方式交给队列');
     ok(/if \(!weatherDisplayOwned\(myShow\)\) return w;\n {10}\/\* 这句要排进语音队列/.test(body), '⑭ 排队前再认一次号');
     ok(/if \(!weatherDisplayOwned\(myShow\)\) return null;/.test(body), '⑭ 失败分支也要认号');
     ok(/bumpWeatherDisplay\(\);\n {6}readWeather\(\{ fresh: true, geo: true \}\)/.test(VOICE_SRC), '⑭ 面板「重新定位」要领号');
