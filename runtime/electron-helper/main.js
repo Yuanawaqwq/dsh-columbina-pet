@@ -451,6 +451,12 @@ function createPetWindows() {
     // 导致大宠物移动盖过小宠物时小宠物显示为"消失"。关闭后台节流，让被遮挡
     // 窗口持续渲染，移开遮挡后立刻恢复显示。
     win.webContents.setBackgroundThrottling(false);
+    win.webContents.on('console-message', (event) => {
+      const message = event.message;
+      if (typeof message === 'string' && message.startsWith('[columbina-playback] ')) {
+        process.stderr.write(message.replace(/[\r\n]/g, ' ') + '\n');
+      }
+    });
     // 屏蔽 Electron 默认右键菜单：右键菜单由渲染端统一自绘组件弹出（两端一致），绝无双菜单
     win.webContents.on('context-menu', (event) => event.preventDefault());
     // 页面级缩放 = petScale()（渲染端 CONFIG.scale 的同一来源）：整窗内容统一放大，渲染端坐标系
@@ -580,15 +586,16 @@ let bridgeCallbackUrl = '';
 function bridgeRequest(method, url, body) {
   return new Promise((resolve, reject) => {
     const id = ++bridgeSeq;
-    bridgePending.set(id, { resolve, reject });
-    process.stdout.write(BRIDGE_PREFIX + JSON.stringify({ id, method, url, body, cb: bridgeCallbackUrl }) + '\n');
     // 宿主若长期不应答（进程退出/宿主动作挂起）不无限挂起：45s 兜底（LLM 生成最长 30-60s）
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       const p = bridgePending.get(id);
       if (!p) return;
       bridgePending.delete(id);
       p.reject(new Error('bridge request timeout'));
-    }, 45000).unref?.();
+    }, 45000);
+    timer.unref?.();
+    bridgePending.set(id, { resolve, reject, timer });
+    process.stdout.write(BRIDGE_PREFIX + JSON.stringify({ id, method, url, body, cb: bridgeCallbackUrl }) + '\n');
   });
 }
 
@@ -597,6 +604,7 @@ function bridgeResolve(resp) {
   const p = resp && bridgePending.get(resp.id);
   if (!p) return;
   bridgePending.delete(resp.id);
+  if (p.timer) clearTimeout(p.timer);
   p.resolve(resp);
 }
 
@@ -674,7 +682,8 @@ const TRAY_I18N = {
   ja: { tooltip: 'dsh-pet デスクトップペット', labels: ['Webのみ', 'デスクトップのみ', '両方', '非表示'] },
 };
 const TRAY_LANG_FALLBACK = 'zh';
-const trayPrefsFile = () => path.join(app.getPath('home'), '.dsh', 'columbina-pet', 'voice', 'prefs.json');
+const trayPrefsFile = () => path.join(process.env.DSH_HOME || path.join(app.getPath('home'), '.dsh'),
+  'columbina-pet', 'voice', 'prefs.json');
 /** 读 prefs.json 的 menuLang；读不到（首次启动/文件损坏）一律回落中文。 */
 const trayMenuLang = () => {
   try {

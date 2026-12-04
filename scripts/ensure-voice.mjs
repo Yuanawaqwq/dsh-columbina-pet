@@ -15,8 +15,8 @@
  *
  * 已有完整语音时直接退出（0）；下载失败时保持原状并退出（1），宿主侧按「无原声」降级。
  */
-import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { spawn } from "node:child_process";
@@ -70,7 +70,8 @@ function run(cmd, argv, opts = {}) {
 	});
 }
 
-const tmp = join(tmpdir(), `dsh-columbina-voice-${version}.tar.gz`);
+// 本机可能同时初始化不同 DSH_HOME，各安装进程保管自己的下载。
+const tmp = join(tmpdir(), `dsh-columbina-voice-${version}-${randomUUID()}.tar.gz`);
 
 /** 依次尝试：直连 → ghfast.top → gh-proxy.com（公开镜像，均为前缀拼接）。 */
 function candidates() {
@@ -166,13 +167,10 @@ try {
 	mkdirSync(userDir, { recursive: true });
 	writeFileSync(markerFile, JSON.stringify({ version, at: new Date().toISOString(), files: n, dir: targetOfficial }, null, 2));
 	console.log(`[voice] 完成：${n} 个中文语音 → ${targetOfficial}`);
-	process.exit(0);
 } catch (e) {
 	console.error(`[voice] 下载失败：${e instanceof Error ? e.message : String(e)}`);
 	console.error("[voice] 需要原声时请重跑 node node_modules/dsh-columbina-pet/scripts/ensure-voice.mjs");
-	process.exit(1);
+	process.exitCode = 1;
 } finally {
-	try {
-		if (existsSync(tmp) && statSync(tmp).size > 0) rmSync(tmp, { force: true });
-	} catch {}
+	try { rmSync(tmp, { force: true }); } catch {}
 }

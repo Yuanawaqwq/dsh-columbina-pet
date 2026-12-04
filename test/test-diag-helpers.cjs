@@ -3,6 +3,8 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { setTimeout: delay } = require("node:timers/promises");
+const deadline = require("./_deadline.cjs");
 
 const src = fs.readFileSync(path.join(__dirname, "..", "lib", "index.js"), "utf8");
 const start = src.indexOf("//#region diag-helpers");
@@ -11,7 +13,7 @@ if (start < 0) {
   process.exit(1);
 }
 const end = src.indexOf("//#endregion", start) + "//#endregion".length;
-const { binaryHeaderAcceptable, electronBinaryUsable, diag, helperDisabledByEnv, diagLogPath } = new Function(
+const { binaryHeaderAcceptable, electronBinaryUsable, diag, helperDisabledByEnv, diagLogPath, watchDiagLogSetting } = new Function(
   "openSync",
   "readSync",
   "closeSync",
@@ -19,11 +21,19 @@ const { binaryHeaderAcceptable, electronBinaryUsable, diag, helperDisabledByEnv,
   "appendFileSync",
   "renameSync",
   "unlinkSync",
+  "watch",
+  "dirname",
+  "join",
+  "mkdirSync",
+  "readFileSync",
+  "dshHomeDir",
   "Buffer",
   "PLAT",
-  src.slice(start, end) +
-    "\nreturn { binaryHeaderAcceptable, electronBinaryUsable, diag, helperDisabledByEnv, diagLogPath };",
-)(fs.openSync, fs.readSync, fs.closeSync, fs.statSync, fs.appendFileSync, fs.renameSync, fs.unlinkSync, Buffer, process.platform);
+  src.slice(src.indexOf("function stripJsonc("), src.indexOf("function readUserConfig(")) +
+    src.slice(start, end) +
+    "\nreturn { binaryHeaderAcceptable, electronBinaryUsable, diag, helperDisabledByEnv, diagLogPath, watchDiagLogSetting };",
+)(fs.openSync, fs.readSync, fs.closeSync, fs.statSync, fs.appendFileSync, fs.renameSync, fs.unlinkSync, fs.watch, path.dirname, path.join, fs.mkdirSync, fs.readFileSync,
+  () => tmp, Buffer, process.platform);
 
 let pass = 0;
 let fail = 0;
@@ -150,10 +160,66 @@ if (process.platform === "win32") {
 }
 ok(electronBinaryUsable(path.join(tmp, "nope.exe")) === false, "文件不存在 → 不可用");
 
-try {
-  fs.rmSync(tmp, { recursive: true, force: true });
-} catch {}
+async function checkRuntimeDiag() {
+  deadline.arm(10000, "等待运行期诊断配置生效");
+  const saved = process.env.DSH_PET_DIAG_LOG;
+  delete process.env.DSH_PET_DIAG_LOG;
+  const dir = path.join(tmp, "columbina-pet");
+  const config = path.join(dir, "main-config.jsonc");
+  const def = path.join(dir, "diag.log");
+  const custom = path.join(dir, "custom.log");
+  const stop = watchDiagLogSetting(config);
+  const change = (raw) => {
+    fs.writeFileSync(config + ".next", raw);
+    fs.renameSync(config + ".next", config);
+  };
+  const expectPath = async (expected) => {
+    for (let i = 0; i < 65; i++) {
+      if (diagLogPath() === expected) return true;
+      await delay(25);
+    }
+    return false;
+  };
+  try {
+    change('{"diagLog": true}');
+    ok(await expectPath(def), "原子替换配置后，运行中开启默认诊断日志");
+    spy("warn", () => diag({}, "warn", "开启后"));
+    ok(fs.existsSync(def), "下一条诊断实际写盘");
 
-require('./_done.cjs')(pass, fail);
-console.log(`\n[diag-helpers] ${pass}/${pass + fail} 通过`);
-process.exit(fail === 0 ? 0 : 1);
+    change('// new path\n{"diagLog":"custom.log"}');
+    ok(await expectPath(custom), "运行中切换到用户目录下的相对路径");
+    change('{"diagLog":');
+    await delay(450);
+    ok(diagLogPath() === custom, "非法 JSONC 沿用最后有效档位");
+    fs.unlinkSync(config);
+    await delay(450);
+    ok(diagLogPath() === custom, "配置文件暂时不存在时保留档位");
+    ok(diagLogPath({ DSH_PET_DIAG_LOG: def }) === def, "环境变量仍优先");
+
+    spy("warn", () => diag({}, "warn", "删前"));
+    fs.unlinkSync(custom);
+    spy("warn", () => diag({}, "warn", "重建"));
+    ok(fs.readFileSync(custom, "utf8").includes("重建"), "删除日志后下一条诊断重建文件");
+
+    change('{"diagLog": false}');
+    ok(await expectPath(undefined), "运行中关闭后，文件日志停止");
+    stop();
+    change('{"diagLog":true}');
+    await delay(450);
+    ok(diagLogPath() === undefined, "卸载释放 watcher，后续配置不再生效");
+  } finally {
+    stop();
+    if (saved === undefined) delete process.env.DSH_PET_DIAG_LOG;
+    else process.env.DSH_PET_DIAG_LOG = saved;
+  }
+}
+
+checkRuntimeDiag().catch((error) => {
+  ok(false, "运行期诊断日志回归", error.stack);
+}).finally(() => {
+  fs.rmSync(tmp, { recursive: true, force: true });
+  deadline.disarm();
+  require('./_done.cjs')(pass, fail);
+  console.log(`\n[diag-helpers] ${pass}/${pass + fail} 通过`);
+  process.exitCode = fail === 0 ? 0 : 1;
+});

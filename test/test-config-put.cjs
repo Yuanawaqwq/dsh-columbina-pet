@@ -15,7 +15,7 @@ if (configStart < 0 || configEnd < 0 || routeStart < 0 || routeEnd < 0) {
 
 const loadRoute = new Function('deps', `
   const { configPaths, userRoot, userConfigPath, readFileSync, existsSync,
-    readdirSync, mkdir, writeFile, decodePathSafely, recordDisplayChange, syncDesktop } = deps;
+    readdirSync, mkdir, writeFile, decodePathSafely, recordDisplayChange, syncDesktop, applyDiagLogSetting } = deps;
   const ROUTE_PREFIX = '/dsh-columbina-pet-7340';
   const LEGACY_ROUTE_PREFIX = '/dsh-pet-7340';
   ${source.slice(configStart, configEnd)}
@@ -51,6 +51,7 @@ async function run() {
   };
   const { userFile, legacyUserFile } = configPaths;
   const reads = [];
+  const diagReloads = [];
   let afterRead;
   const { handlePetRoute, userConfigUnparsable } = loadRoute({
     configPaths, userRoot, userConfigPath: userFile,
@@ -63,6 +64,7 @@ async function run() {
     },
     mkdir: fs.promises.mkdir, writeFile: fs.promises.writeFile,
     decodePathSafely: decodeURIComponent, recordDisplayChange() {}, syncDesktop() {},
+    applyDiagLogSetting(file) { diagReloads.push(fs.readFileSync(file, "utf8")); },
   });
   const put = (payload = body, query = '') =>
     handlePetRoute(`/dsh-columbina-pet-7340/config${query}`, 'PUT', payload);
@@ -76,6 +78,8 @@ async function run() {
       'PUT reads the user file once before saving and reads the merged response from disk',
       `${reads.length} config file reads, ${reads.filter((file) => file === userFile).length} user file reads`);
     check(saved().diagLog === 'custom.log', 'JSONC comments are accepted and an unknown key survives saving');
+    check(diagReloads.length === 1 && JSON.parse(diagReloads[0]).diagLog === 'custom.log',
+      'successful PUT reloads diagnostics after writing the user file');
     check((await put('{')).status === 400, 'a malformed request with a healthy config returns 400');
 
     fs.unlinkSync(userFile);

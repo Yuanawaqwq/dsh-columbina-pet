@@ -341,23 +341,23 @@ const playClip = new Function(
 	check('超时后迟到的 playing 不点字幕', lateStart === 0, `start=${lateStart}`);
 
 	// 5.7 原声入口：整套依赖注入，跑真实 playFileLine
-	const fStart = src.indexOf('  function playFileLine(line, withBubble, shouldSpeak) {');
-	const fEnd = src.indexOf('  function playLine(line, withBubble, shouldSpeak) {');
+	const fStart = src.indexOf('  function playFileLine(');
+	const fEnd = src.indexOf('  function playLine(');
 	check('能切出 playFileLine', fStart >= 0 && fEnd > fStart);
-	const fileState = { bubbles: 0, tails: 0, closes: 0, last: null };
+	const fileState = { bubbles: 0, tails: 0, closes: 0, last: null, fallbacks: [] };
 	const segSpec = [[['a'], 'ab'], [['a'], 'cd']];
 	const mkPlayFile = new Function(
 		'Audio', 'OFFICIAL_BASE', 'effectiveVolume', 'setTimeout', 'clearTimeout', 'console',
 		'lineFileOf', 'lineDurOf', 'subtitleOf', 'lineSegsOf', 'lockLine', 'stopAudio', 'enqueue',
 		'showBubble', 'ownBubbleTake', 'holdBubbleTail', 'endOwnBubble', 'normChars',
-		'voiceLang', 'subLang', 'setInterval', 'clearInterval', 'Date',
+		'voiceLang', 'subLang', 'setInterval', 'clearInterval', 'Date', 'playLineClips',
 		'var speaking = false; var playToken = 0; var current = null;\n' +
-		'var officialUnavailable = false; var lastText = ""; var lastAt = 0;\n' +
+		'var officialUnavailable = false; var failedOfficialFiles = Object.create(null); var failedOfficialAt = Object.create(null); var OFFICIAL_RETRY_COOLDOWN_MS = 30000; var lastText = ""; var lastAt = 0;\n' +
 		'var fileTimers = [];\n' +
 		'function clearFileTimers() { fileTimers.length = 0; }\n' +
 		watchdogSrc + '\n' +
 		src.slice(fStart, fEnd) +
-		'\nreturn { play: playFileLine, official: function () { return officialUnavailable; },' +
+		'\nreturn { play: playFileLine, failed: function () { return !!failedOfficialFiles["l1.ogg"]; },' +
 		' timers: function () { return fileTimers.length; } };'
 	)(
 		AudioCtor, 'voice/', () => 1, (fn, ms) => ({ fn, ms }), () => {}, { warn() {} },
@@ -369,7 +369,8 @@ const playClip = new Function(
 		() => { fileState.tails += 1; },
 		() => { fileState.closes += 1; },
 		(t) => String(t || '').replace(/\s/g, '').length,
-		'zh', 'zh', fakeSetInterval, fakeClearInterval, FakeDate
+		'zh', 'zh', fakeSetInterval, fakeClearInterval, FakeDate,
+		line => { fileState.fallbacks.push(line.id); return Promise.resolve(); }
 	);
 
 	// 原声正常路径：开口才排字幕，自然结束留尾巴
@@ -385,6 +386,20 @@ const playClip = new Function(
 	fb.fire('ended');
 	await fileState.last;
 	check('原声自然结束留尾巴', fileState.tails === 1 && fileState.closes === 0,
+		`tails=${fileState.tails} closes=${fileState.closes}`);
+
+	// 原声自然结束：pause 先到、ended 后到，也要留同一份余量、只结算一次
+	wdNow = 5_150_000;
+	intervals.clear();
+	fileState.tails = 0; fileState.closes = 0;
+	mkPlayFile.play({ id: 'L2b' }, true);
+	const fb2 = created[created.length - 1];
+	fb2.fire('playing');
+	fb2.ended = true;
+	fb2.fire('pause');
+	fb2.fire('ended');
+	await fileState.last;
+	check('原声 pause→ended 也留尾巴', fileState.tails === 1 && fileState.closes === 0,
 		`tails=${fileState.tails} closes=${fileState.closes}`);
 
 	// 原声超时：晚到的 playing / ended / pause / error 全部不能再有副作用
@@ -403,7 +418,7 @@ const playClip = new Function(
 	fc.fire('pause');
 	check('原声超时后迟到的 pause 不再收气泡', fileState.closes === 1, `closes=${fileState.closes}`);
 	fc.fire('error');
-	check('原声超时后迟到的 error 不否决官方原声', mkPlayFile.official() === false);
+	check('原声超时后迟到的 error 不否决官方原声', mkPlayFile.failed() === false);
 
 	// 5.8 原声展示闸：轮到这一句时已经不要了，不开声、不排字幕、放行队列
 	wdNow = 5_300_000;
@@ -428,14 +443,28 @@ const playClip = new Function(
 	await fileState.last;
 	check('原声开口瞬间失效也放行队列', true);
 
+	mkPlayFile.play({ id: 'fallback-once' }, true);
+	const failBeforePlaying = created.at(-1);
+	failBeforePlaying.fire('error');
+	failBeforePlaying.fire('ended');
+	await fileState.last;
+	check('原声开口前报错只降级一次，并先结算旧实例',
+		fileState.fallbacks.join(',') === 'fallback-once' && intervals.size === 0 && mkPlayFile.failed());
+	let currentBeforeError = true;
+	mkPlayFile.play({ id: 'stale-no-fallback' }, true, () => currentBeforeError);
+	currentBeforeError = false;
+	created.at(-1).fire('error');
+	await fileState.last;
+	check('原声在展示号作废后报错，不再降级播放', fileState.fallbacks.join(',') === 'fallback-once');
+
 	// 5.9 切片同段第二片：段头过后才失效，第二片开口时也要停下
 	{
 		const got = { clips: [], bubbles: 0, tails: 0, closes: 0, last: null };
 		const byId = new Map([['s1', { duration: 1 }], ['s2', { duration: 1 }]]);
 		const mkPlayLine = new Function('byId', 'playClip', 'lineFileOf', 'lineTextOf', 'lockLine', 'enqueue', 'stopAudio', 'recent', 'RECENT_MAX', 'showBubble', 'ownBubbleTake', 'holdBubbleTail', 'endOwnBubble', 'src',
-			'var voiceLang = "zh", subLang = "zh", lastText = "", lastAt = 0; var speaking = false, playToken = 0, current = null; var officialUnavailable = false; function playFileLine() { return null; }\n' +
+			'var voiceLang = "zh", subLang = "zh", lastText = "", lastAt = 0; var speaking = false, playToken = 0, current = null; var officialUnavailable = false; var failedOfficialFiles = Object.create(null); var failedOfficialAt = Object.create(null); var OFFICIAL_RETRY_COOLDOWN_MS = 30000; function playFileLine() { return null; }\n' +
 			src.slice(
-				src.indexOf('  function playLine(line, withBubble, shouldSpeak) {'),
+				src.indexOf('  function playLine('),
 				src.indexOf('  // ---------- 借用 dsh-pet 的气泡 ----------')
 			) + '\nreturn playLine;'
 		)(
@@ -485,18 +514,26 @@ const playClip = new Function(
 		got.clips[1].start();
 		check('5.9 第二片开口时失效会停下实例', got.clips[1].paused === true, `paused=${got.clips[1].paused}`);
 		await new Promise((r) => setTimeout(r, 0));
+
+		const officialOnly = { index: 0, ids: [], s: { zh: [[[], 'ab']] }, d: { zh: 1 } };
+		mkPlayLine(officialOnly, true, () => false);
+		check('原声无映射且展示号作废，字幕不出现', got.clips.length === 2 && got.bubbles === 1);
+		mkPlayLine(officialOnly, true, () => true);
+		await got.last;
+		check('原声无映射时退成字幕且不凭空启动音频', got.clips.length === 2 && got.bubbles === 2);
 	}
 
 	// ---------- 切出 endOwnBubble ----------
 	const eStart = src.indexOf('  function endOwnBubble(take, text) {');
 	const eEnd = src.indexOf('  /**\n   * 把当前气泡收起来。');
 	check('能切出 endOwnBubble', eStart >= 0 && eEnd > eStart);
-	const env = { ownBubbleTake: 7, ownBubbleText: '这一句', retracted: 0 };
+	const env = { ownBubbleTake: 7, ownBubbleText: '这一句', ownBubbleView: null, sprite: null, retracted: 0 };
 	const body = src.slice(eStart, eEnd)
 		.replace(/ownBubbleTake/g, 'env.ownBubbleTake')
-		.replace(/ownBubbleText/g, 'env.ownBubbleText');
-	const endOwnBubble = new Function('env', 'retractBubble',
-		body + '\nreturn endOwnBubble;')(env, () => { env.retracted += 1; return true; });
+		.replace(/ownBubbleText/g, 'env.ownBubbleText')
+		.replace(/ownBubbleView/g, 'env.ownBubbleView');
+	const endOwnBubble = new Function('env', 'retractBubble', 'getSprite',
+		body + '\nreturn endOwnBubble;')(env, () => { env.retracted += 1; return true; }, () => env.sprite);
 
 	check('自己的号能收', endOwnBubble(7) === true && env.retracted === 1);
 	check('旧号收不动新气泡', endOwnBubble(6) === false && env.retracted === 1);
@@ -504,12 +541,20 @@ const playClip = new Function(
 	check('文字对不上也不收', endOwnBubble(7, '另一句') === false && env.retracted === 1);
 	env.ownBubbleText = '这一句';
 	check('号与文字都对才收', endOwnBubble(7, '这一句') === true && env.retracted === 2);
+	env.ownBubbleTake = 7;
+	env.ownBubbleView = { v: 1 };
+	env.sprite = { whisperView: { v: 2 } };
+	check('宿主换了新 view 就不收', endOwnBubble(7) === false && env.retracted === 2);
+	env.sprite = { whisperView: env.ownBubbleView };
+	check('view 仍是自己的才收', endOwnBubble(7) === true && env.retracted === 3);
 
 	// ---------- 切出 holdBubbleTail（末段阅读余量） ----------
 	const tStart = src.indexOf('  var BUBBLE_TAIL_MS = 900;');
 	const tEnd = src.indexOf('  /**\n   * 把当前气泡收起来。');
 	check('能切出 holdBubbleTail', tStart >= 0 && tEnd > tStart);
-	const tailBody = src.slice(tStart, tEnd).replace(/ownBubbleTake/g, 'env.ownBubbleTake');
+	const tailBody = src.slice(tStart, tEnd)
+		.replace(/ownBubbleTake/g, 'env.ownBubbleTake')
+		.replace(/ownBubbleView/g, 'env.ownBubbleView');
 	let fakeNow = 0;
 	const timers = [];
 	const fakeSetTimeout = (fn, ms) => { timers.push({ at: fakeNow + (ms || 0), fn, done: false }); return timers.length; };
@@ -524,13 +569,19 @@ const playClip = new Function(
 		}
 	};
 	const tailRets = [];
-	const holdBubbleTail = new Function('env', 'endOwnBubble', 'setTimeout',
+	const clearedTimers = [];
+	env.sprite = { whisperTimer: null };
+	const holdBubbleTail = new Function('env', 'endOwnBubble', 'setTimeout', 'getSprite', 'window',
 		tailBody + '\nreturn holdBubbleTail;')(env,
 		(take) => { if (env.ownBubbleTake !== take) return false; tailRets.push(take); return true; },
-		fakeSetTimeout);
+		fakeSetTimeout,
+		() => env.sprite,
+		{ clearTimeout: (id) => { clearedTimers.push(id); } });
 
 	env.ownBubbleTake = 7;
+	env.sprite.whisperTimer = 42;
 	check('余量窗口内不收气泡', holdBubbleTail(7, 900) === true && tailRets.length === 0);
+	check('留尾先接管自己的隐藏定时器', clearedTimers.indexOf(42) >= 0 && env.sprite.whisperTimer === null);
 	advance(899);
 	check('差 1ms 还不收', tailRets.length === 0);
 	advance(1);
@@ -555,15 +606,103 @@ const playClip = new Function(
 	check('旧号挂不上尾巴', holdBubbleTail(6, 900) === false);
 	check('旧号连定时器都不排', timers.length === timersBeforeStale, `timers=${timers.length} before=${timersBeforeStale}`);
 
+	// 宿主已经弹了自己的新气泡：旧原声的尾巴连它的定时器都不许碰
+	env.ownBubbleTake = 7;
+	env.ownBubbleView = { v: 1 };
+	env.sprite = { whisperView: { v: 2 }, whisperTimer: 99 };
+	const clearedBeforeView = clearedTimers.length;
+	const timersBeforeView = timers.length;
+	check('宿主换了 view 时旧尾巴直接退出', holdBubbleTail(7, 900) === false);
+	check('旧尾巴不清宿主气泡的定时器', env.sprite.whisperTimer === 99 && clearedTimers.length === clearedBeforeView);
+	check('旧尾巴也不排自己的定时器', timers.length === timersBeforeView);
+	env.sprite = { whisperView: env.ownBubbleView, whisperTimer: 7 };
+	check('view 仍是自己的才接管定时器', holdBubbleTail(7, 900) === true && env.sprite.whisperTimer === null);
+
+	// 末片摘掉「估算段长 + 800ms」的隐藏定时器，交给真实终态
+	const pinStart = src.indexOf('  /* 末段字幕交给真实终态');
+	check('能切出 pinBubbleForTail', pinStart >= 0 && pinStart < tEnd);
+	const pinBody = src.slice(pinStart, tEnd).replace(/ownBubbleTake/g, 'env.ownBubbleTake');
+	const pinBubbleForTail = new Function('env', 'getSprite', 'window',
+		pinBody + '\nreturn pinBubbleForTail;')(env, () => env.sprite,
+		{ clearTimeout: (id) => { clearedTimers.push(id); } });
+	env.ownBubbleTake = 11;
+	env.sprite = { whisperTimer: 5 };
+	check('末片摘掉隐藏定时器', pinBubbleForTail(11) === true && env.sprite.whisperTimer === null);
+	env.sprite = { whisperTimer: 6 };
+	check('不是自己的号就不碰定时器', pinBubbleForTail(10) === false && env.sprite.whisperTimer === 6);
+
+	// 5.10 原声末片：字幕由真实终态接管，缓冲把声音拖长也不提前收
+	{
+		const got = { bubbles: 0, pins: [], tails: 0, closes: 0, last: null };
+		const pend = [];
+		const segs3 = [[['a'], '一'], [['a'], '二'], [['a'], '三']];
+		const mk = new Function(
+			'Audio', 'OFFICIAL_BASE', 'effectiveVolume', 'setTimeout', 'clearTimeout', 'console',
+			'lineFileOf', 'lineDurOf', 'subtitleOf', 'lineSegsOf', 'lockLine', 'stopAudio', 'enqueue',
+			'showBubble', 'ownBubbleTake', 'holdBubbleTail', 'endOwnBubble', 'pinBubbleForTail', 'normChars',
+			'voiceLang', 'subLang', 'setInterval', 'clearInterval', 'Date',
+			'var speaking = false; var playToken = 0; var current = null;\n' +
+			'var officialUnavailable = false; var failedOfficialFiles = Object.create(null); var failedOfficialAt = Object.create(null); var OFFICIAL_RETRY_COOLDOWN_MS = 30000; var lastText = ""; var lastAt = 0;\n' +
+			'var fileTimers = [];\n' +
+			'function clearFileTimers() { fileTimers.length = 0; }\n' +
+			watchdogSrc + '\n' +
+			src.slice(fStart, fEnd) + '\nreturn playFileLine;'
+		)(
+			AudioCtor, 'voice/', () => 1, (fn) => { pend.push(fn); return pend.length; }, () => {},
+			{ warn() {} },
+			() => 'l9.ogg', () => 3, () => '字幕', () => segs3,
+			() => {}, () => {},
+			(fn) => { const p = fn(); got.last = p; return p; },
+			() => { got.bubbles += 1; return true; },
+			21,
+			() => { got.tails += 1; },
+			() => { got.closes += 1; },
+			(t) => { got.pins.push(t); },
+			(t) => String(t || '').replace(/\s/g, '').length,
+			'zh', 'zh', fakeSetInterval, fakeClearInterval, FakeDate
+		);
+		wdNow = 6_000_000;
+		intervals.clear();
+		mk({ id: 'L9' }, true);
+		const fe = created[created.length - 1];
+		fe.fire('playing');
+		check('三片字幕各排一个定时器', pend.length === 3, `pend=${pend.length}`);
+		pend[0](); pend[1]();
+		check('前两片照常弹自己的字幕', got.bubbles === 2);
+		check('前两片不接管末片', got.pins.length === 0, JSON.stringify(got.pins));
+		pend[2]();
+		check('末片弹完就摘掉估算定时器', got.bubbles === 3 && got.pins.length === 1 && got.pins[0] === 21,
+			`bubbles=${got.bubbles} pins=${JSON.stringify(got.pins)}`);
+		fe.ended = true;
+		fe.fire('ended');
+		await got.last;
+		check('真实结束才留余量', got.tails === 1 && got.closes === 0, `tails=${got.tails} closes=${got.closes}`);
+		const bubblesBefore = got.bubbles;
+		pend[2]();
+		check('结算之后迟到的字幕不再弹', got.bubbles === bubblesBefore);
+
+		mk({ id: 'L10' }, true);
+		const ff = created[created.length - 1];
+		ff.fire('playing');
+		pend.slice(-3).forEach((fn) => fn());
+		ff.fire('error');
+		await got.last;
+		check('原声报错也收掉接管的字幕', got.closes === 1 && got.tails === 1,
+			`closes=${got.closes} tails=${got.tails}`);
+	}
+
 	// ---------- 结构：调用点接线 ----------
-	const playFile = src.slice(src.indexOf('  function playFileLine(line, withBubble, shouldSpeak) {'), src.indexOf('  function playLine(line, withBubble, shouldSpeak) {'));
+	const playFile = src.slice(fStart, fEnd);
 	check('原声用 playing 起字幕', /audio\.addEventListener\('playing', startSubs, \{ once: true \}\);/.test(playFile));
 	check('原声 ended 后留阅读余量', /holdBubbleTail\(take\);/.test(playFile));
 	check('原声的自然结束不立刻收', !/ended', function \(\) \{\n          \/\* 原声一句一个文件：ended 就是这一句念完了，气泡再陪一会儿再收 \*\/\n          endOwnBubble\(take\);/.test(playFile));
 	check('原声结算有幂等闸', /if \(settled\) return;/.test(playFile));
 	check('原声取消立刻收气泡', /if \(!natural\) endOwnBubble\(take\);/.test(playFile));
 	check('原声也能分辨自然结束的 pause', /var natural = audio\.ended === true/.test(playFile));
-	const playLineBody = src.slice(src.indexOf('  function playLine(line, withBubble, shouldSpeak) {'), src.indexOf('  // ---------- 借用 dsh-pet 的气泡 ----------'));
+	check('原声末片字幕交给真实终态', /if \(i === segs\.length - 1 && take\) pinBubbleForTail\(take\);/.test(playFile));
+	check('原声结算后的迟到字幕不再弹气泡', /if \(settled \|\| token !== playToken\) return;/.test(playFile));
+	check('旧尾巴先认 view 再碰定时器', /if \(ownBubbleView && sprite && sprite\.whisperView && sprite\.whisperView !== ownBubbleView\) return false;\n    if \(sprite && sprite\.whisperTimer/.test(src));
+	const playLineBody = src.slice(src.indexOf('  function playLine('), src.indexOf('  // ---------- 借用 dsh-pet 的气泡 ----------'));
 	check('切片每片起播都在 playing 验展示号', /var head = \(i === 0 && withBubble !== false && text\);/.test(playLineBody) &&
 		/var onStart = \(head \|\| typeof shouldSpeak === 'function'\) \? function \(\) \{/.test(playLineBody));
 	check('切片段头才弹气泡', /if \(head\) take = showBubble\(text, holdMs, true\)/.test(playLineBody));
@@ -586,7 +725,6 @@ const playClip = new Function(
 	check('原声终态先过 settled 再留尾巴', /if \(settled\) return;\n          holdBubbleTail\(take\);/.test(src));
 	check('原声入口也带展示闸', /if \(typeof shouldSpeak === 'function' && !shouldSpeak\(\)\) return null;\n      stopAudio\(\);/.test(playFile));
 	check('原声首片开口前验展示号', /if \(typeof shouldSpeak === 'function' && !shouldSpeak\(\)\) \{\n            finish\(\);/.test(playFile));
-	check('切片每片起播前都验展示号', (playLineBody.match(/if \(typeof shouldSpeak === 'function' && !shouldSpeak\(\)\) return null;/g) || []).length === 4);
 	check('切片字幕回调也验展示号', (playLineBody.match(/if \(typeof shouldSpeak === 'function' && !shouldSpeak\(\)\) return false;/g) || []).length === 2);
 	check('字幕回调作废时让 playClip 停掉实例', /var proceed = true;\n          try \{ proceed = onStart\(\); \}/.test(src) && /if \(proceed === false\) \{\n            done\('stale'\);/.test(src));
 

@@ -393,10 +393,23 @@ function applyMenuLeaf(leaf) {
 /** 跑一拍 /state。返回 true = "按长轮询命中"（宿主支持长轮询，可以立刻再请求） */
 async function pollStateOnce() {
   try {
-    const s = await S.fetchState(
-      STATE_URL,
-      stateLongPoll && stateSince !== undefined ? { since: stateSince, timeoutMs: STATE_WAIT_MS } : undefined,
-    );
+    /* 宿主若已写入、唯独这笔 /state 回调丢失，桥接层要等 45s 才报错；这里给它一个更短的
+       硬预算，超时就当这一拍失败，让循环 1s 后重试。 */
+    let guard = null;
+    const hard = new Promise((resolve) => { guard = setTimeout(() => resolve(null), STATE_POLL_HARD_MS); });
+    let s;
+    try {
+      s = await Promise.race([
+        S.fetchState(
+          STATE_URL,
+          stateLongPoll && stateSince !== undefined ? { since: stateSince, timeoutMs: STATE_WAIT_MS } : undefined,
+        ),
+        hard,
+      ]);
+    } finally {
+      /* race 赢了也要清掉另一路的 10s 定时器，否则每笔请求在 renderer 留下一个空定时器 */
+      if (guard) clearTimeout(guard);
+    }
     if (!s) return false;
     // 响应带 counter = 宿主支持长轮询；不带 = 老宿主（不认识 since/timeout，会立刻返回全量），
     // 这时必须退回固定间隔轮询，否则这个循环就是忙等。
