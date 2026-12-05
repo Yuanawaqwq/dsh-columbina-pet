@@ -56,7 +56,7 @@ Let me put the expectations up front:
 
 A small release that finishes the official voice-line search and the preference-saving edges, and makes the first click work even while an IME candidate window is open. Fully quit and reopen DSH after upgrading; your existing settings are kept.
 
-- **Voice-line search and preview (desktop and web).** The "Character voice" section filters all 76 official lines by Chinese text, romanization or pinyin; the result list refreshes only when the query actually changes, so the preview button stays in place and plays on the first click.
+- **Voice-line search and preview (desktop and web).** The "Character voice" section lets you search 76 official lines by title in the panel language or dialogue in the subtitle language. Preview a line without changing its automatic playback setting.
 - **IME composition no longer empties the results.** While Microsoft Pinyin has `yan'zhao` in the field and the candidate window is still open, the desktop keeps the last confirmed results and preview buttons; filtering waits for the committed text. Committing a candidate while a preview is held still plays on the first release.
 - **Web preference saves retry when the host is busy.** A 503 `busy` keeps the draft and re-offers "retry save"; an interrupted request or lost acknowledgement settles as "unconfirmed", and a retry with the original revision cannot duplicate the write.
 - **Revision advance and conflict wording.** When another window writes first, the stale button is withdrawn and the footer says the page draft is kept while the preference version is updated; a rejected save now asks for re-confirmation instead of blaming another window.
