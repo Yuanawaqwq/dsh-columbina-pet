@@ -52,6 +52,17 @@ Let me put the expectations up front:
 
 > Version-by-version details live in [CHANGELOG.md](./CHANGELOG.md); downloadable packages are on [Releases](https://github.com/Yuanawaqwq/dsh-columbina-pet/releases). Recent releases get a section here explaining **what changed and whether you need to touch your settings**.
 
+### 1.2.10
+
+A small release that finishes the official voice-line search and the preference-saving edges, and makes the first click work even while an IME candidate window is open. Fully quit and reopen DSH after upgrading; your existing settings are kept.
+
+- **Voice-line search and preview (desktop and web).** The "Character voice" section filters all 76 official lines by Chinese text, romanization or pinyin; the result list refreshes only when the query actually changes, so the preview button stays in place and plays on the first click.
+- **IME composition no longer empties the results.** While Microsoft Pinyin has `yan'zhao` in the field and the candidate window is still open, the desktop keeps the last confirmed results and preview buttons; filtering waits for the committed text. Committing a candidate while a preview is held still plays on the first release.
+- **Web preference saves retry when the host is busy.** A 503 `busy` keeps the draft and re-offers "retry save"; an interrupted request or lost acknowledgement settles as "unconfirmed", and a retry with the original revision cannot duplicate the write.
+- **Revision advance and conflict wording.** When another window writes first, the stale button is withdrawn and the footer says the page draft is kept while the preference version is updated; a rejected save now asks for re-confirmation instead of blaming another window.
+- **Queue failures and ownership.** An internal queue exception settles as unconfirmed; the manual retry returns only when the draft still belongs to this call and still meets the original retry conditions. A cross-store regression covers a late old-store exception not attaching to the new store's button.
+- **Verification.** 29 test files and 1,586 assertions; desktop playback measured `zh/14.ogg` at 16.86 s with subtitles at 0.003 s / 7.419 s and `mediaErrors: 0`.
+
 ### 1.2.9
 
 This maintenance release improves preference saving, weather reports, and desktop playback. Fully quit and reopen DSH after upgrading. Your existing settings are kept.
@@ -87,21 +98,7 @@ This maintenance release improves preference saving, weather reports, and deskto
 - **DSH 0.2.2-rc.4 / rc.5 compatibility**: both are listed in `dsh.compatibility.dshReleases`. The rc.5 changes (refusal error code, default search provider) do not touch the pet; verified running as before.
 - **Tests**: new `test/test-127-weather.cjs` (36 assertions: saved-coordinate-first, re-locate fallback, a slow city lookup not delaying the weather, the lookup writing back after the timeout, cache hits inside 20 minutes, all three manual entry points). **16 files / 373 assertions** in total.
 
-### 1.2.6 · 2026-11-18
-
-> No new features, no changes to the sprites or the voice lines — this one is about **making her move smoothly**: no more stutter at every loop point, the web pet now follows the same path as the desktop one, the weather gets a reply while it is still thinking, and diagnostic logs no longer need an environment variable. **No setting needs to change**; please **fully quit and reopen DSH** after upgrading (host, desktop helper and web half all changed).
-
-- **Looping animations no longer stutter once per lap**: whenever a clip had to play more than once, every lap ended with the play head being sent back to 0 and restarted — which is exactly the black flicker at the loop point. The clip now loops natively through the video element's `loop`, and the flag is dropped once the dwell time is up so the last lap runs to its natural end. Desktop helper and web pet now share **one** implementation (the web half had been left on the old seek-and-replay one).
-- **"Switch interval" now means what it says**: it used to be "the first lap finishes, then wait N seconds", so idle motions (played at 0.6×) often took 6–10 s to change and the setting barely mattered. Now N seconds means "play at least N seconds, then swap when this lap ends". Want the old leisurely pace back? Set the interval to **3000–5000 ms**.
-- **Whisper images are back on the web pet**: the 1.2.5 subtitle fix dropped a step — once the subtitle moved to its own overlay it only wrote the text, so `image` reached the browser but nothing drew it (the desktop pet was unaffected). The overlay now builds the picture the same way as before: an explicit `url` wins, otherwise the meme name resolves to `/pic/memes/<name>.png`, with the image above the text and scaled to the pet.
-- **The weather answers while it is still thinking**: if the network is slow, after 4 s she says "the clouds are a bit thick, give me a moment…" (Japanese and English too) instead of staying silent for a dozen seconds.
-- **A clear answer when it cannot be reached**: the failure line became "the weather today… I cannot get it right now. I will try again a bit later.", the bubble stays 5.6 s instead of 4.2 s, and she retries **silently in the background after 20 s** — even a success there will not interrupt you.
-- **Stale readings are labelled**: when the network hiccups she answers from the last cached reading and appends "older reading, 21:38", and schedules a background refresh so the next answer is fresh.
-- **Diagnostic logs no longer need an environment variable**: add a top-level `diagLog` to `~/.dsh/columbina-pet/main-config.jsonc` — `true` writes to the default `diag.log`, or give it a path (relative paths land under `~/.dsh/columbina-pet/`). `DSH_PET_DIAG_LOG` still wins when set, so ad-hoc debugging works as before.
-- **Tests**: new `test/test-126-polish.cjs` (65 assertions: it slices `installAnimPacing` and `applyDiagLogSetting` out and runs them against fakes — when `loop` is set and dropped, self-stop on generation change, the fallback replay when `loop` is unavailable, the four `diagLog` values and the env-variable precedence, and the web half's matching behaviour). Ten more regression assertions for the web subtitle image live in `test/test-whisper.cjs`. **15 files / 333 assertions** in total.
-- **README (all three languages)**: 1.2.6 notes added; the diagnostic-log section covers the config-file form; the switch-interval wording is now literal.
-
-> Release notes for 1.2.5 and earlier now live in [CHANGELOG.md](./CHANGELOG.md).
+> Release notes for 1.2.6 and earlier now live in [CHANGELOG.md](./CHANGELOG.md).
 
 ## Features
 
@@ -331,11 +328,11 @@ Then add it to the profile's `package.json`:
 
 **Quit DSH completely and start it again** (closing the window or refreshing the page does not count as a restart).
 
-### Install from npm (1.2.8)
+### Install from npm (1.2.10)
 
 ```bash
 cd ~/.dsh/profiles/<你的 profile>
-npm install dsh-columbina-pet@1.2.8
+npm install dsh-columbina-pet@1.2.10
 ```
 
 Once it is installed, add `dsh-columbina-pet` to the profile's `dsh.profile.bundles` the same way, then **quit DSH completely and open it again**.
