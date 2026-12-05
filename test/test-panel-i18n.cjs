@@ -183,6 +183,100 @@ check('面板签名接收 onSaveRestored', /onToggleVoice, onSaveRestored/.test(
 check('卡片把保存恢复草稿的回调传给面板',
   /onSaveRestored: \(\) => \{/.test(clientSrc) && /webRestoredPendingPatch\(\)/.test(clientSrc));
 
+// Render the production panel with real translations and controlled hook state.
+{
+  const cssStart = clientSrc.indexOf('const WS_CSS =');
+  const i18nStart = clientSrc.indexOf('const WEB_MENU_I18N =');
+  const i18nEnd = clientSrc.indexOf('const WEB_VOICE_API =', i18nStart);
+  const imeStart = clientSrc.indexOf('function isImeComposing(');
+  const imeEnd = clientSrc.indexOf('\n}', imeStart) + 2;
+  let busy = null;
+  const makePanel = new Function(
+    'webPrefsListeners', 'webPrefsStatusText', 'webGetBusySave', 'webPrefsShared',
+    'webArchivedDraftCount', 'webRestoredPendingCount', 'readWebVolume', 'readWebQuiet',
+    'readWebIdle', 'webHm',
+    clientSrc.slice(imeStart, imeEnd) + '\n' + clientSrc.slice(i18nStart, i18nEnd) + '\n' +
+      clientSrc.slice(cssStart, panelTo) + '\nreturn makeWebSettingsPanel;',
+  )(new Set(), () => '', () => busy, { saving: 0 }, () => 0, () => 0,
+    () => ({ volume: 1 }), () => ({ on: false }), () => ({}), () => '00:00');
+
+  const values = [];
+  let slot = 0;
+  const panel = makePanel({
+    useState(value) {
+      const index = slot++;
+      if (index >= values.length) values[index] = value;
+      return [values[index], (next) => { values[index] = typeof next === 'function' ? next(values[index]) : next; }];
+    },
+    useRef(value) { return { current: value }; },
+    useEffect() {},
+    h: (type, props) => ({ type, props }),
+  });
+  const presses = [];
+  const patches = [];
+  const retries = [];
+  const props = {
+    open: true, getVoiceEnabled: () => true,
+    index: { lines: [
+      { label: '闲聊·歌', t: { zh: '我的歌与月亮有关。' } },
+      { label: '关于哥伦比娅自己·眼罩', t: { zh: '很久以前的夜空。', en: 'Under the moonlight.' } },
+    ] },
+    prefs: { menuLang: 'zh', panelLang: 'en', subLang: 'zh', lines: null },
+    onPreviewLine: (index) => presses.push(index),
+    patch: (value) => patches.push(value),
+    onRetryBusy: (value) => retries.push(value),
+  };
+  const render = () => {
+    slot = 0;
+    const flatten = (node) => Array.isArray(node) ? node.flatMap(flatten)
+      : node?.props ? [node, ...flatten(node.props.children)] : [];
+    return flatten(panel(props));
+  };
+  const find = (nodes, type, predicate) => nodes.find((node) => node.type === type && predicate(node.props));
+  const search = (nodes) => find(nodes, 'input', (props) => props.type === 'search');
+  const button = (nodes, text) => find(nodes, 'button', (props) => props.children === text);
+  const allButtons = (nodes) => nodes.filter((n) => n.type === 'button' && n.props.children === 'Select all').length;
+  const initial = render();
+  search(initial).props.onChange({ target: { value: '  EYE MASK  ' } });
+  let nodes = render();
+  const previews = nodes.filter((n) => n.type === 'button' && n.props.children === 'Preview');
+  check('网页实际面板按完整英文标题筛选并隐藏台词批量操作',
+    previews.length === 1 && previews[0].props['aria-label'].includes('Eye Mask') &&
+    allButtons(initial) === 2 && allButtons(nodes) === 1);
+  previews[0].props.onClick();
+  check('试听使用原索引且不调用偏好写入', presses[0] === 1 && patches.length === 0);
+  find(nodes, 'input', (p) => p.type === 'checkbox').props.onChange();
+  check('筛选中退选只改原列表该行', JSON.stringify(patches[0]) === '{"lines":[0]}');
+
+  props.prefs.panelLang = 'ja';
+  props.prefs.subLang = 'en';
+  search(render()).props.onChange({ target: { value: 'moonlight' } });
+  nodes = render();
+  check('网页混合语言时按完整字幕正文找得到同一句',
+    button(nodes, '試聴')?.props['aria-label'].includes('アイマスク'));
+  let stopped = false;
+  let prevented = false;
+  search(nodes).props.onKeyDown({
+    key: 'Enter', nativeEvent: { isComposing: true },
+    stopPropagation() { stopped = true; }, preventDefault() { prevented = true; },
+  });
+  check('网页搜索框的上屏回车不传播，也不阻止候选确认', stopped && !prevented && presses.length === 1);
+  search(nodes).props.onChange({ target: { value: 'no such line' } });
+  nodes = render();
+  check('网页搜索无结果并可以清除',
+    nodes.some((node) => node.props.children === '一致する台詞がありません') && !!button(nodes, '検索をクリア'));
+  button(nodes, '検索をクリア').props.onClick();
+  check('清除网页搜索恢复全部台词', render().filter((n) => n.type === 'button' && n.props.children === '試聴').length === 2);
+
+  props.prefs.panelLang = 'en';
+  const earlier = { baseRev: 7 };
+  busy = earlier;
+  const oldButton = button(render(), 'Retry save');
+  busy = { baseRev: 8 };
+  oldButton.props.onClick();
+  check('页脚按钮只提交渲染时那条重试记录', retries[0] === earlier);
+}
+
 require('./_done.cjs')(pass, fail);
 console.log(`\n${pass}/${pass + fail} passed`);
 process.exit(fail === 0 ? 0 : 1);

@@ -431,7 +431,8 @@ async function withWarmup(fn) {
 		const loadSrc2 = client.slice(client.lastIndexOf('useEffect(() => {', loadStart), loadEnd);
 		const sharedSrc = client.slice(client.indexOf('const webRevProof ='), client.indexOf('const webFetchPrefsV2 ='))
 			+ client.slice(client.indexOf('const webCommitEmptyStore ='), client.indexOf('/** 恢复草稿只搬'))
-			+ client.slice(client.indexOf('const webProbePrefsHost ='), client.indexOf('const webSavePrefs ='));
+			+ client.slice(client.indexOf('const webProbePrefsHost ='), client.indexOf('const webSavePrefs ='))
+			+ client.slice(client.indexOf('const webBusySaveOwned ='), client.indexOf('/** 版本证明只认'));
 		check('装载夹具使用实际提交和探测逻辑', sharedSrc.includes('const webCommitPrefsSnapshot =') && sharedSrc.includes('const webProbePrefsHost ='));
 		check('装载 effect 里先撤掉旧就绪', loadSrc2.indexOf('setWvLoaded(false);') > 0);
 		check('装载 effect 提交前验轮次', loadSrc2.includes('const isCurrent = () => alive && epoch === wvLoadEpochRef.current'));
@@ -530,8 +531,9 @@ async function withWarmup(fn) {
 			};
 			const deferred2 = () => {
 				let res;
-				const p = new Promise((a) => { res = a; });
-				return { p, res };
+				let reject;
+				const p = new Promise((a, b) => { res = a; reject = b; });
+				return { p, res, reject };
 			};
 			const indexQ = [];
 			const prefsQ = [];
@@ -557,7 +559,7 @@ async function withWarmup(fn) {
 			const webNormalizePrefs = (raw) => ({ enabled: true, intervalSec: 90, voiceLang: 'zh', subLang: 'zh',
 				menuLang: 'zh', panelLang: '', scale: 1, skin: '', lines: null, ...raw });
 			const common = new Function('webPrefsShared', 'WEB_VOICE_DEFAULT', 'webNormalizePrefs', 'webHostIdentity',
-				sharedSrc + '\nreturn { webCommitPrefsSnapshot, webProbePrefsHost, webClearPendingDraft };')(
+				sharedSrc + '\nreturn { webCommitPrefsSnapshot, webProbePrefsHost, webClearPendingDraft, webBusySaveOwned, webGetBusySave, webPrefsStatusText };')(
 				shared, defaults, webNormalizePrefs, webHostIdentity);
 			const suspend = { n: 0 };
 			const runLoad = () => {
@@ -628,7 +630,7 @@ async function withWarmup(fn) {
 			/* 保存桩：记下发送时的基准版本；版本与快照写回交给生产代码的接收规则 */
 			const webSavePrefs = (patch, seq, baseRev, contractAtSend) => {
 				const d = deferred2();
-				saveQ.push({ patch: { ...patch }, seq, baseRev, contractAtSend, res: (v) => d.res(v) });
+				saveQ.push({ patch: { ...patch }, seq, baseRev, contractAtSend, res: d.res, reject: d.reject });
 				return d.p;
 			};
 			const mountedRef = { current: true };
@@ -637,16 +639,16 @@ async function withWarmup(fn) {
 				'webPrefsShared', 'webPrefsNotify', 'setWvReady', 'webNormalizePrefs', 'webFetchPrefs',
 				'window', 'WEB_PREFS_SAVE_TIMEOUT_MS', 'applyWebSkin', 'webSuspendAutoVoice',
 				'useRef', 'wvLoadEpochRef', 'wvMountedRef', 'webCommitPrefsSnapshot', 'webClearPendingDraft',
-				prefSrc + '\nreturn { webWritePrefs, webRereadPrefs };')(prefsR, dirtyRef, dirtySeqRef, loadOpenRef,
+				'webBusySaveOwned', prefSrc + '\nreturn { webWritePrefs, webRereadPrefs };')(prefsR, dirtyRef, dirtySeqRef, loadOpenRef,
 				editsInLoadRef, webSavePrefs, { enabled: true, intervalSec: 90, subLang: 'zh', skin: 'official' },
 				shared, () => {}, (v) => { pendingReady = v; scheduleAsync(); }, webNormalizePrefs, webFetchPrefs,
 				windowStub, 8000, (id, opts) => { skinCalls.push([id, opts && opts.persist === false ? 'persist:false' : 'persist']); }, () => { suspend.n += 1; shared.revokeSeq += 1; },
-				(v) => ({ current: v }), loadEpochRef, mountedRef, common.webCommitPrefsSnapshot, common.webClearPendingDraft);
+				(v) => ({ current: v }), loadEpochRef, mountedRef, common.webCommitPrefsSnapshot, common.webClearPendingDraft, common.webBusySaveOwned);
 			const write = prefFns.webWritePrefs;
 			const switchTo = (disp) => { st.display = disp; needLoad = true; flush(); };
 			return { clock: clock2, st, armed, prefsR, indexQ, prefsQ, switchTo, flush, dirtyRef, dirtySeqRef, hostStub, hostQ, setDeferHost: (v) => { deferHost = v; }, skinCalls,
 				dirtyAtLoadRef, editsInLoadRef, loadOpenRef, edit, confirmSaved, write, saveQ, shared, suspend,
-				reread: prefFns.webRereadPrefs, loadEpochRef, mountedRef };
+				reread: prefFns.webRereadPrefs, getBusySave: common.webGetBusySave, prefsStatus: common.webPrefsStatusText, loadEpochRef, mountedRef };
 		}
 		const tick = () => new Promise((r) => setTimeout(r, 0));
 
@@ -2209,6 +2211,171 @@ async function withWarmup(fn) {
 		Z64.prefsQ[1].res({ status: 'ok', prefs: { enabled: true, intervalSec: 90, subLang: 'zh', skin: 'official' }, rev: 1, versioned: true, contract: true });
 		await tick();
 		check('重新协商出 v2 后 strict 恢复', shared64.strict === true, String(shared64.strict));
+
+		const makeBusyHost = () => {
+			const shared = makeSharedPrefs();
+			Object.assign(shared, {
+				hostGen: 1, strict: true, negotiated: 'v2', rev: 7, lastSavedRev: 7,
+				instanceId: 'pi-a', storeEpoch: 'store-a', lastSavedStore: 'store-a',
+				pendingStore: Object.create(null),
+			});
+			return makeLoadHost(shared);
+		};
+		const getLockRejection = async (host) => {
+			host.write({ intervalSec: 105 });
+			await tick();
+			host.saveQ[0].res({ busy: true });
+			await tick();
+			return host.getBusySave();
+		};
+
+		const lockBusy = makeBusyHost();
+		const firstBusy = await getLockRejection(lockBusy);
+		check('锁忙保留 105 秒编辑和发送时的 rev 7', firstBusy?.baseRev === 7 &&
+			lockBusy.shared.pendingValues.intervalSec === 105 && lockBusy.saveQ.length === 1);
+		const replacementCard = makeLoadHost(lockBusy.shared);
+		replacementCard.write(firstBusy.patch, { busyRetry: firstBusy });
+		replacementCard.write(firstBusy.patch, { busyRetry: firstBusy });
+		await tick();
+		const retried = replacementCard.saveQ[0];
+		check('重挂卡片后双击只按 rev 7 发一次，网络序号递增',
+			replacementCard.saveQ.length === 1 && retried?.baseRev === 7 &&
+			retried?.seq > lockBusy.saveQ[0].seq && retried?.patch.intervalSec === 105);
+		retried.res({ prefs: { intervalSec: 105 }, rev: 8 });
+		await tick();
+		check('新卡无本地脏表也能在确认后清共享草稿', !Object.hasOwn(lockBusy.shared.pendingValues, 'intervalSec') &&
+			lockBusy.shared.lastSaved.intervalSec === 105 && replacementCard.getBusySave() === null);
+
+		const interruptedRetry = makeBusyHost();
+		const initialRecord = await getLockRejection(interruptedRetry);
+		interruptedRetry.write(initialRecord.patch, { busyRetry: initialRecord });
+		await tick();
+		interruptedRetry.saveQ[1].res(null);
+		await tick();
+		const refreshedRecord = interruptedRetry.getBusySave();
+		check('重试结果未知时保留草稿和新按钮，页脚说明未确认',
+			refreshedRecord?.baseRev === 7 && refreshedRecord !== initialRecord &&
+			interruptedRetry.shared.pendingValues.intervalSec === 105 && interruptedRetry.prefsStatus('zh') === '未确认是否保存');
+		interruptedRetry.write(initialRecord.patch, { busyRetry: initialRecord });
+		await tick();
+		check('结果未知后不会自动补写，原来那颗按钮也已失效', interruptedRetry.saveQ.length === 2);
+		if (refreshedRecord) {
+			interruptedRetry.write(refreshedRecord.patch, { busyRetry: refreshedRecord });
+			interruptedRetry.write(refreshedRecord.patch, { busyRetry: refreshedRecord });
+			await tick();
+		}
+		const manualRetry = interruptedRetry.saveQ[2];
+		check('再点新按钮仍只用 rev 7 发一次原字段，并递增请求序号',
+			interruptedRetry.saveQ.length === 3 && manualRetry?.baseRev === 7 &&
+			manualRetry?.seq > interruptedRetry.saveQ[1].seq && manualRetry?.patch.intervalSec === 105);
+		manualRetry?.res({ prefs: { intervalSec: 105 }, rev: 8 });
+		await tick();
+		check('再次重试有确认后清草稿和按钮', interruptedRetry.shared.lastSavedRev === 8 &&
+			interruptedRetry.getBusySave() === null && !Object.hasOwn(interruptedRetry.shared.pendingValues, 'intervalSec'));
+
+		const rereadBusy = makeBusyHost();
+		await getLockRejection(rereadBusy);
+		rereadBusy.reread();
+		await tick();
+		rereadBusy.prefsQ.at(-1).res({ status: 'ok', prefs: { enabled: true, intervalSec: 135 }, rev: 8, contract: true,
+			versioned: true, v2: true, instanceId: 'pi-a', storeEpoch: 'store-a', genAtFetch: 1 });
+		await tick();
+		check('先读到新版本时撤下按钮，说明草稿仍保留且不发写入',
+			rereadBusy.shared.lastSavedRev === 8 && rereadBusy.shared.lastSaved.intervalSec === 135 &&
+			rereadBusy.shared.pendingValues.intervalSec === 105 && rereadBusy.getBusySave() === null &&
+			rereadBusy.saveQ.length === 1 && rereadBusy.prefsStatus('zh') === '偏好版本已更新 · 本页草稿仍保留');
+
+		const supersededRetry = makeBusyHost();
+		const supersededRecord = await getLockRejection(supersededRetry);
+		supersededRetry.write(supersededRecord.patch, { busyRetry: supersededRecord });
+		await tick();
+		supersededRetry.write({ intervalSec: 120 });
+		supersededRetry.saveQ[1].res(null);
+		await tick();
+		check('重试途中有新编辑时，旧失败回包不恢复按钮', supersededRetry.getBusySave() === null &&
+			supersededRetry.shared.pendingValues.intervalSec === 120);
+
+		const queuedBusy = makeBusyHost();
+		const queuedRecord = await getLockRejection(queuedBusy);
+		queuedBusy.write(queuedRecord.patch, { busyRetry: queuedRecord });
+		queuedBusy.shared.rev = 8;
+		await tick();
+		check('重试在队列里看到新版本时报告冲突、保留草稿且不发 POST',
+			queuedBusy.saveQ.length === 1 && queuedBusy.shared.pendingValues.intervalSec === 105 && queuedBusy.shared.conflict);
+
+		const knownConflict = makeBusyHost();
+		const staleClick = await getLockRejection(knownConflict);
+		knownConflict.shared.rev = 8;
+		knownConflict.write(staleClick.patch, { busyRetry: staleClick });
+		await tick();
+		check('新版本已到但旧按钮尚未重绘时也走冲突分支',
+			knownConflict.saveQ.length === 1 && knownConflict.shared.conflict && knownConflict.getBusySave() === null);
+
+		const editedBusy = makeBusyHost();
+		const outOfDateButton = await getLockRejection(editedBusy);
+		editedBusy.write({ intervalSec: 120 });
+		await tick();
+		editedBusy.saveQ[1].res({ busy: true });
+		await tick();
+		editedBusy.write(outOfDateButton.patch, { busyRetry: outOfDateButton });
+		await tick();
+		check('旧按钮不接管新版 busy，保留新的 120 秒编辑',
+			editedBusy.saveQ.length === 2 && editedBusy.getBusySave()?.patch.intervalSec === 120);
+		const secondBusy = editedBusy.getBusySave();
+		editedBusy.shared.hostGen++;
+		editedBusy.shared.storeEpoch = 'store-b';
+		editedBusy.write(secondBusy.patch, { busyRetry: secondBusy });
+		await tick();
+		check('换库后旧按钮不会写入新库', editedBusy.saveQ.length === 2 && editedBusy.getBusySave() === null);
+
+		const thrownRetry = makeBusyHost();
+		const beforeThrow = await getLockRejection(thrownRetry);
+		thrownRetry.write(beforeThrow.patch, { busyRetry: beforeThrow });
+		await tick();
+		thrownRetry.saveQ[1].reject(new Error('队列处理器异常'));
+		await tick();
+		const afterThrow = thrownRetry.getBusySave();
+		check('队列抛异常时以结果未知收尾，原字段仍可按原版手动重试', thrownRetry.saveQ.length === 2 &&
+			thrownRetry.shared.saving === 0 && afterThrow?.baseRev === 7 &&
+			afterThrow.patch.intervalSec === 105 && thrownRetry.prefsStatus('zh') === '未确认是否保存');
+		check('队列异常恢复为本次调用的新按钮，保持字段序号和存储域', afterThrow && afterThrow !== beforeThrow &&
+			afterThrow.callId === thrownRetry.shared.lastCallId && afterThrow.callId > beforeThrow.callId &&
+			afterThrow.marked === beforeThrow.marked && afterThrow.store === beforeThrow.store);
+
+		const oldStoreRetry = makeBusyHost();
+		const oldStoreRecord = await getLockRejection(oldStoreRetry);
+		oldStoreRetry.write(oldStoreRecord.patch, { busyRetry: oldStoreRecord });
+		await tick();
+		Object.assign(oldStoreRetry.shared, {
+			hostGen: 2, instanceId: 'pi-b', storeEpoch: 'store-b', lastSavedStore: 'store-b', rev: 3, lastSavedRev: 3,
+		});
+		const newStoreCard = makeLoadHost(oldStoreRetry.shared);
+		newStoreCard.write({ intervalSec: 120 });
+		await tick();
+		newStoreCard.saveQ[0].res({ busy: true });
+		await tick();
+		const newStoreRecord = newStoreCard.getBusySave();
+		oldStoreRetry.saveQ[1].reject(new Error('旧库存储请求异常'));
+		await tick();
+		check('换库后旧重试异常不覆盖新库的忙重试入口', newStoreRecord?.baseRev === 3 &&
+			newStoreRecord.patch.intervalSec === 120 && newStoreCard.getBusySave() === newStoreRecord &&
+			newStoreCard.shared.pendingValues.intervalSec === 120);
+
+		const staleRetry = makeBusyHost();
+		const beforeStale = await getLockRejection(staleRetry);
+		staleRetry.write(beforeStale.patch, { busyRetry: beforeStale });
+		await tick();
+		staleRetry.reread();
+		await tick();
+		staleRetry.prefsQ.at(-1).res({ status: 'ok', prefs: { enabled: true, intervalSec: 105 }, rev: 8, contract: true,
+			versioned: true, v2: true, instanceId: 'pi-a', storeEpoch: 'store-a', genAtFetch: 1 });
+		await tick();
+		staleRetry.saveQ[1].res({ stale: true, rev: 8 });
+		await tick();
+		check('宿主拒绝已发出的旧基准重试时提示重新确认，不推断是哪个窗口写入',
+			staleRetry.saveQ[1].baseRev === 7 && staleRetry.shared.lastSavedRev === 8 && staleRetry.shared.conflict &&
+			staleRetry.getBusySave() === null && staleRetry.shared.pendingValues.intervalSec === 105 &&
+			staleRetry.prefsStatus('zh') === '有改动尚未保存 · 需重新确认偏好');
 
 		// 2.7 applyWebSkin：用户主动形象才写回宿主
 		const skStart = client.indexOf('const applyWebSkin = (id, opts) => {');

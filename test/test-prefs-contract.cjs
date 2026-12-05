@@ -45,6 +45,24 @@ const httpReply = (obj, ok) => async (u) => (String(u).includes('/voice-prefs-v2
 deadline.arm(20000, 'prefs-contract 用例（有 Promise 没结算）');
 (async () => {
 	try {
+		// 只对当前 v2 的明确锁拒绝提供重试，其他失败仍是待确认。
+		const busyReply = (status, body) => makeMod(async () => ({
+			ok: false, status, text: async () => JSON.stringify(body),
+		}));
+		const readyForWrite = (m) => {
+			Object.assign(m.webPrefsShared, {
+				instanceId: 'pi-a', storeEpoch: 'store-a', lastSavedStore: 'store-a',
+			});
+			m.webSetNegotiated('v2');
+			return m;
+		};
+		const busyMod = readyForWrite(busyReply(503, { ok: false, status: 'busy' }));
+		check('v2 503 busy 独立交给写队列', (await busyMod.webSavePrefs({ intervalSec: 105 }, 1, 7, true))?.busy === true);
+		const diskError = readyForWrite(busyReply(503, { ok: false, status: 'write_error' }));
+		check('其他 503 写入失败不提供忙重试', await diskError.webSavePrefs({ intervalSec: 105 }, 1, 7, true) === null);
+		const wrongHttpCode = readyForWrite(busyReply(500, { ok: false, status: 'busy' }));
+		check('非 503 的 busy 文案不算锁拒绝', await wrongHttpCode.webSavePrefs({ intervalSec: 105 }, 1, 7, true) === null);
+
 		// ---------- 1. 读侧：missing / ok / read_error / parse_error / unknown ----------
 		const cases = [
 			['网络失败按 read_error', async () => { throw new Error('ECONNREFUSED'); }, 'read_error'],
@@ -190,7 +208,7 @@ deadline.arm(20000, 'prefs-contract 用例（有 Promise 没结算）');
 		check('读失败且没有上次值时说明暂停', /自动播报已暂停/.test(st.webPrefsStatusText('zh')), st.webPrefsStatusText('zh'));
 		check('英文页脚也有对应文案', /auto voice paused/.test(st.webPrefsStatusText('en')), st.webPrefsStatusText('en'));
 		S.autoPaused = false; S.saving = 0; S.readFailed = false; S.unsaved = false; S.pending = 0; S.conflict = true;
-		check('跨页冲突时说明其他窗口已更新', /其他窗口/.test(st.webPrefsStatusText('zh')), st.webPrefsStatusText('zh'));
+		check('冲突状态提示重新确认偏好', st.webPrefsStatusText('zh') === '有改动尚未保存 · 需重新确认偏好', st.webPrefsStatusText('zh'));
 		S.conflict = false;
 
 		// ---------- 5. 宿主路由契约（静态） ----------
