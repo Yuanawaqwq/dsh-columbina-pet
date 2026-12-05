@@ -27,7 +27,7 @@ function makeEl(tag) {
     _on: {},
     addEventListener(type, fn) { (el._on[type] = el._on[type] || []).push(fn); },
     fire(type, ev) { (el._on[type] || []).forEach((fn) => fn(ev)); },
-    removeEventListener() {},
+    removeEventListener(type, fn) { if (el._on[type]) el._on[type] = el._on[type].filter((listener) => listener !== fn); },
     setAttribute(k, v) { el.attributes[k] = v; if (k === 'value') el.value = v; },
     getAttribute(k) { return el.attributes[k]; },
     removeChild() {},
@@ -45,7 +45,7 @@ function makeEl(tag) {
   };
   Object.defineProperty(el, 'innerHTML', {
     get() { return el._html; },
-    set(v) { el._html = String(v); },
+    set(v) { el._html = String(v); el.htmlWrites = (el.htmlWrites || 0) + 1; },
   });
   Object.defineProperty(el, 'className', {
     get() { return el._cls || ''; },
@@ -56,7 +56,11 @@ function makeEl(tag) {
 
 const store = new Map();
 const created = [];
+const audioSources = [];
 const cvBody = makeEl('div'); // 假 DOM 不解析 innerHTML，单独给 #cv-body 一个稳定节点
+const documentEvents = makeEl('document');
+const windowEvents = makeEl('window');
+const immediateTimers = [];
 const win = {};
 const doc = {
   readyState: 'complete',
@@ -79,8 +83,8 @@ const doc = {
   },
   querySelector() { return null; },
   querySelectorAll() { return []; },
-  addEventListener() {},
-  removeEventListener() {},
+  addEventListener: documentEvents.addEventListener,
+  removeEventListener: documentEvents.removeEventListener,
   execCommand() {},
 };
 const ctx = {
@@ -89,7 +93,7 @@ const ctx = {
   location: { search: '?configUrl=http://127.0.0.1:60087/dsh-columbina-pet-7340/config', href: 'file:///C:/pet/runtime/electron-helper/index.html' },
   navigator: { language: 'zh-CN', userAgent: 'node-test' },
   console: { log() {}, info() {}, warn() {}, error(...a) { console.error('[voice.js]', ...a); } },
-  setTimeout() { return 0; },
+  setTimeout(fn, ms) { if (ms === 0) immediateTimers.push(fn); return 0; },
   clearTimeout() {},
   setInterval() { return 0; },
   clearInterval() {},
@@ -116,7 +120,8 @@ const ctx = {
   parseInt,
   encodeURIComponent,
   decodeURIComponent,
-  Audio: function Audio() {
+  Audio: function Audio(src) {
+    audioSources.push(src);
     return { play() { return Promise.resolve(); }, pause() {}, addEventListener() {}, load() {}, volume: 1, currentTime: 0, src: '' };
   },
   Image: function Image() { return makeEl('img'); },
@@ -157,8 +162,8 @@ Object.assign(win, {
   innerWidth: 2560,
   innerHeight: 1600,
   devicePixelRatio: 1.5,
-  addEventListener() {},
-  removeEventListener() {},
+  addEventListener: windowEvents.addEventListener,
+  removeEventListener: windowEvents.removeEventListener,
   __COLUMBINA_VOICE: {
     clips: [{ id: 'c1', file: 'official/a.ogg', text: '测试台词', scene: 'night', tags: [] }],
     menu: [],
@@ -168,6 +173,11 @@ Object.assign(win, {
       t: { zh: '我的歌并不为谁而唱。', ja: '誰かのために歌うわけじゃない。', en: 'I do not sing for anyone in particular.' },
       f: { zh: 'zh/00.ogg', ja: 'ja/00.ogg', en: 'en/00.ogg' },
       labels: ['sing'],
+    }, {
+      label: '关于哥伦比娅自己·眼罩',
+      tab: '角色语音',
+      t: { zh: '很久以前的夜空。', en: 'Under the moonlight.' },
+      f: { zh: 'zh/17.ogg' },
     }],
     scenes: {},
   },
@@ -291,11 +301,121 @@ checks.push(['日文面板台词列表显示日文标题（官方内文本「世
 checks.push(['日文面板台词列表不再出现中文标题', jaLines.indexOf('闲聊·歌') < 0]);
 api.setLang('panel', 'zh');
 
-let bad = 0;
-for (const [name, ok] of checks) {
-  if (!ok) bad += 1;
-  console.log((ok ? 'ok   ' : 'FAIL ') + name);
+async function checkLineSearch() {
+  const search = doc.getElementById('cv-line-search');
+  const rows = doc.getElementById('cv-line-results');
+  const bulk = doc.getElementById('cv-line-bulk');
+  search.focus = () => { search.focused = true; };
+  api.setLang('panel', 'en');
+  panelHtml('lines');
+  const body = cvBody._html;
+
+  search.value = '  EYE MASK  ';
+  panelEl.fire('input', { target: search });
+  checks.push(['桌面用英文完整标题筛选，保留原始索引且不重建面板',
+    rows._html.includes('data-act="line-preview" data-idx="1"') &&
+    !rows._html.includes('data-idx="0"') && bulk.hidden && cvBody._html === body]);
+  api.setLang('sub', 'en');
+  search.value = 'moonlight';
+  panelEl.fire('input', { target: search });
+  checks.push(['桌面可按另一种语言的字幕正文搜索', rows._html.includes('data-idx="1"')]);
+
+  const writesBeforeComposition = rows.htmlWrites;
+  search.value = 'yanzhao';
+  panelEl.fire('input', { target: search, isComposing: true });
+  search.value = "yan'zhao";
+  panelEl.fire('input', { target: search, inputType: 'insertCompositionText' });
+  panelEl.fire('compositionstart', { target: search });
+  search.value = 'yan zhao';
+  panelEl.fire('change', { target: search });
+  checks.push(['桌面候选未上屏时保留上一版结果和试听按钮',
+    rows.htmlWrites === writesBeforeComposition && rows._html.includes('data-act="line-preview" data-idx="1"')]);
+  search.value = 'Eye Mask';
+  panelEl.fire('input', { target: search, isComposing: true, inputType: 'insertCompositionText' });
+  panelEl.fire('compositionend', { target: search });
+  panelEl.fire('input', { target: search });
+  checks.push(['候选上屏按最终文本筛选，随后同值 input 不重复刷新',
+    rows.htmlWrites === writesBeforeComposition + 1 && rows._html.includes('data-idx="1"') && !rows._html.includes('data-idx="0"')]);
+
+  const before = JSON.stringify(localPrefs());
+  const preview = fakeButton('line-preview');
+  const get = preview.getAttribute;
+  preview.getAttribute = (key) => key === 'data-idx' ? '1' : get(key);
+  const writesBeforeBlur = rows.htmlWrites;
+  panelEl.fire('change', { target: search });
+  checks.push(['点试听导致搜索框失焦时，同一查询不重建结果行', rows.htmlWrites === writesBeforeBlur]);
+  panelEl.fire('compositionstart', { target: search });
+  search.value = 'pinyin';
+  panelEl.fire('input', { target: search, isComposing: true, inputType: 'insertCompositionText' });
+  panelEl.fire('pointerdown', { target: preview, pointerId: 1, isPrimary: true, button: 0 });
+  search.value = 'sing for anyone';
+  panelEl.fire('compositionend', { target: search });
+  panelEl.fire('input', { target: search });
+  documentEvents.fire('pointerup', { pointerId: 2 });
+  immediateTimers.splice(0).forEach((fn) => fn());
+  documentEvents.fire('pointerup', { pointerId: 1 });
+  checks.push(['按住试听时上屏新查询，保持按下的结果直到原点击处理',
+    rows.htmlWrites === writesBeforeBlur && rows._html.includes('data-idx="1"')]);
+  panelEl.fire('click', { target: preview });
+  immediateTimers.splice(0).forEach((fn) => fn());
+  await new Promise((resolve) => setImmediate(resolve));
+  checks.push(['桌面试听打开原始索引的音频，偏好保持原样',
+    audioSources.some((url) => url.endsWith('/zh/17.ogg')) && JSON.stringify(localPrefs()) === before]);
+  checks.push(['点击处理后用候选上屏的新查询刷新结果',
+    rows._html.includes('data-idx="0"') && !rows._html.includes('data-idx="1"')]);
+
+  panelEl.fire('pointerdown', { target: preview, pointerId: 3, isPrimary: true, button: 0 });
+  search.value = '不存在的台词';
+  panelEl.fire('input', { target: search });
+  documentEvents.fire('pointercancel', { pointerId: 3 });
+  immediateTimers.splice(0).forEach((fn) => fn());
+  checks.push(['无结果后可清除并回到全部台词',
+    rows._html.includes('No matching lines') && bulk.hidden]);
+  panelEl.fire('click', { target: fakeButton('line-clear') });
+  checks.push(['清除恢复两条台词和全选入口，并聚焦搜索',
+    rows._html.includes('data-idx="0"') && rows._html.includes('data-idx="1"') && !bulk.hidden && search.focused]);
+
+  const beforeHide = rows.htmlWrites;
+  const audioBeforeHide = audioSources.length;
+  panelEl.fire('pointerdown', { target: preview, pointerId: 4, isPrimary: true, button: 0 });
+  search.value = 'sing for anyone';
+  panelEl.fire('input', { target: search });
+  doc.hidden = true;
+  documentEvents.fire('visibilitychange', {});
+  doc.hidden = false;
+  documentEvents.fire('visibilitychange', {});
+  checks.push(['抬手丢失且面板被隐藏后恢复，结果同步一次且未触发试听',
+    rows.htmlWrites === beforeHide + 1 && rows._html.includes('data-idx="0"') && !rows._html.includes('data-idx="1"') &&
+    audioSources.length === audioBeforeHide]);
+
+  panelEl.fire('pointerdown', { target: preview, pointerId: 5, isPrimary: true, button: 0 });
+  search.value = 'moonlight';
+  panelEl.fire('input', { target: search });
+  panelEl.fire('focusin', { target: search });
+  checks.push(['同窗口漏掉抬手时，回到搜索框即恢复结果刷新',
+    rows._html.includes('data-idx="1"') && !rows._html.includes('data-idx="0"')]);
+
+  const visibilityListeners = (documentEvents._on.visibilitychange || []).length;
+  const beforeClose = rows.htmlWrites;
+  panelEl.fire('pointerdown', { target: preview, pointerId: 6, isPrimary: true, button: 0 });
+  search.value = 'sing for anyone';
+  panelEl.fire('input', { target: search });
+  documentEvents.fire('pointerup', { pointerId: 6 });
+  windowEvents.fire('blur', {});
+  immediateTimers.splice(0).forEach((fn) => fn());
+  checks.push(['窗口失焦关闭面板会卸掉可见性监听，晚到的释放定时器不刷新旧结果',
+    (documentEvents._on.visibilitychange || []).length === visibilityListeners - 1 && rows.htmlWrites === beforeClose]);
 }
-require('./_done.cjs')(checks.length - bad, bad);
-console.log(bad === 0 ? `[voice-panel] ${checks.length}/${checks.length} 通过` : `[voice-panel] ${bad} 项失败`);
-process.exit(bad === 0 ? 0 : 1);
+checkLineSearch().catch((error) => {
+  console.error(error);
+  checks.push(['台词搜索行为用例', false]);
+}).then(() => {
+  let bad = 0;
+  for (const [name, ok] of checks) {
+    if (!ok) bad += 1;
+    console.log((ok ? 'ok   ' : 'FAIL ') + name);
+  }
+  require('./_done.cjs')(checks.length - bad, bad);
+  console.log(bad === 0 ? `[voice-panel] ${checks.length}/${checks.length} 通过` : `[voice-panel] ${bad} 项失败`);
+  process.exit(bad === 0 ? 0 : 1);
+});

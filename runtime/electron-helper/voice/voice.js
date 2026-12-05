@@ -2279,6 +2279,7 @@
       "全不选": "全解除",
       "还原精选": "おすすめに戻す",
       "搜索动作名（呆 / 哭 / 睡觉 …）": "モーション名で検索（呆然／泣く／寝る…）",
+      "搜索台词标题或正文": "台詞のタイトル・本文を検索", "清除搜索": "検索をクリア", "没有匹配的台词": "一致する台詞がありません", "试听": "試聴",
       "检查素材": "素材をチェック",
       "一键修复": "一括修復",
       "结果": "結果",
@@ -2492,6 +2493,7 @@
       '全不选': 'Select none',
       '还原精选': 'Reset to curated',
       '搜索动作名（呆 / 哭 / 睡觉 …）': 'Search motion names (idle / cry / sleep …)',
+      "搜索台词标题或正文": "Search titles or dialogue", "清除搜索": "Clear search", "没有匹配的台词": "No matching lines", "试听": "Preview",
       '检查素材': 'Check assets',
       '一键修复': 'Repair all',
       '结果': 'Result',
@@ -3327,43 +3329,122 @@
     }).join('');
   }
 
-  function linesBlock() {
-    var groups = [];
-    var byTab = {};
+  var lineFilter = '';
+  var linePress = null;
+  var lineCompositionInput = null;
+
+  function lineResultsHTML() {
+    var query = lineFilter.trim().toLowerCase();
+    var lang = panelLangNow();
+    var groups = new Map();
     for (var i = 0; i < lineList.length; i++) {
       var line = lineList[i];
+      var title = line.label || lineTextOf(line, subLang);
+      var translated = trText(title, lang);
+      var text = lineTextOf(line, subLang);
+      var localized = lang !== 'zh' && translated === title && line.t ? (line.t[lang] || '') : '';
+      if (query && !translated.toLowerCase().includes(query) && !localized.toLowerCase().includes(query) &&
+        !text.toLowerCase().includes(query)) continue;
       var tab = line.tab || '其他';
-      if (!byTab[tab]) { byTab[tab] = []; groups.push(tab); }
-      byTab[tab].push(line);
+      if (!groups.has(tab)) groups.set(tab, []);
+      var shown = lang === 'zh' ? title : truncateText(localized || translated, 22);
+      var preview = panelTr('试听');
+      groups.get(tab).push(
+        '<div class="cv-row" style="padding:0"><label class="cv-line" title="' + cvEscape(text) +
+        '"><input type="checkbox" data-act="line" data-idx="' + line.index +
+        (lineAllowed(line) ? '" checked' : '"') + '><span>' + cvEscape(shown) + '</span></label>' +
+        '<button type="button" class="cv-mini" style="white-space:nowrap" data-act="line-preview" data-idx="' + line.index +
+        '" aria-label="' + cvEscape(preview + ' ' + shown) + '">' + cvEscape(preview) + '</button></div>'
+      );
     }
-    var html = ['<div class="cv-row" style="padding-top:2px"><span class="cv-lab">' + panelTr('只念勾选的句子') + '</span>',
-      '<button class="cv-mini" data-act="lines-all">' + panelTr('全选') + '</button>',
-      '<button class="cv-mini" data-act="lines-none">' + panelTr('全不选') + '</button></div>',
-      '<div class="cv-lines">'];
-    for (var g = 0; g < groups.length; g++) {
-      html.push('<div class="cv-grp">' + panelTr(groups[g]) + '</div>');
-      var arr = byTab[groups[g]];
-      for (var k = 0; k < arr.length; k++) {
-        var l = arr[k];
-        var text = (l.t && (l.t[subLang] || l.t.zh)) || l.label || '';
-        var plangNow = panelLangNow();
-        var shown = String(l.label || text);
-        if (plangNow !== 'zh') {
-          var titleTr = l.label ? trText(l.label, plangNow) : '';
-          if (titleTr && titleTr !== l.label) shown = truncateText(titleTr, 22);
-          else {
-            var other = l.t ? (l.t[plangNow] || '') : '';
-            if (other) shown = truncateText(other, 22);
-          }
-        }
-        var name = String(shown).replace(/</g, '&lt;');
-        html.push('<label class="cv-line" title="' + String(text).replace(/"/g, '&quot;').replace(/</g, '&lt;') +
-          '"><input type="checkbox" data-act="line" data-idx="' + l.index + '"' +
-          (lineAllowed(l) ? ' checked' : '') + '><span>' + name + '</span></label>');
-      }
+    var html = [];
+    groups.forEach(function (rows, tab) {
+      html.push('<div class="cv-grp">' + cvEscape(panelTr(tab)) + '</div>', rows.join(''));
+    });
+    return html.length ? html.join('') : '<div class="cv-empty">' + panelTr('没有匹配的台词') + '</div>';
+  }
+
+  function linesBlock() {
+    var searchLabel = cvEscape(panelTr('搜索台词标题或正文'));
+    return [
+      '<div class="cv-row"><input class="cv-search" id="cv-line-search" type="search" aria-label="' + searchLabel +
+        '" placeholder="' + searchLabel + '" value="' + cvEscape(lineFilter) + '">',
+      '<button type="button" class="cv-mini" id="cv-line-clear" data-act="line-clear"' +
+        (lineFilter ? '' : ' hidden') + '>' + panelTr('清除搜索') + '</button></div>',
+      '<div class="cv-row" style="padding-top:2px"><span class="cv-lab">' + panelTr('只念勾选的句子') + '</span>',
+      '<span id="cv-line-bulk"' + (lineFilter.trim() ? ' hidden' : '') + '>',
+      '<button type="button" class="cv-mini" data-act="lines-all">' + panelTr('全选') + '</button>',
+      '<button type="button" class="cv-mini" data-act="lines-none">' + panelTr('全不选') + '</button></span></div>',
+      '<div class="cv-lines" id="cv-line-results">' + lineResultsHTML() + '</div>'
+    ].join('');
+  }
+
+  function updateLineFilter(input) {
+    var next = String(input.value || '');
+    if (next === lineFilter) return;
+    lineFilter = next;
+    // 失焦提交输入法候选时值可能变化，等当前结果完成鼠标点击再换节点。
+    if (linePress) {
+      linePress.refresh = true;
+      return;
     }
-    html.push('</div>');
-    return html.join('');
+    refreshLineResults();
+  }
+
+  function refreshLineResults() {
+    var rows = document.getElementById('cv-line-results');
+    var bulk = document.getElementById('cv-line-bulk');
+    var clear = document.getElementById('cv-line-clear');
+    if (rows) rows.innerHTML = lineResultsHTML();
+    if (bulk) bulk.hidden = !!lineFilter.trim();
+    if (clear) clear.hidden = !lineFilter;
+  }
+
+  function bindLinePress(overlay) {
+    overlay.addEventListener('pointerdown', function (event) {
+      if (!event.isPrimary || event.button !== 0 || !event.target.closest ||
+          !event.target.closest('#cv-line-results .cv-line, #cv-line-results [data-act="line-preview"]')) return;
+      linePress = { id: event.pointerId, refresh: !!(linePress && linePress.refresh) };
+    });
+    function finish(press) {
+      if (!press || linePress !== press) return;
+      linePress = null;
+      if (press.refresh) refreshLineResults();
+    }
+    function release(event) {
+      var press = linePress;
+      if (!press || event.pointerId !== press.id || press.released) return;
+      press.released = true;
+      // pointerup 后还有 click 和 label 的默认勾选操作。
+      setTimeout(function () { finish(press); }, 0);
+    }
+    function recoverRelease(event) {
+      if (event.buttons === 0) release(event);
+    }
+    function onVisibilityChange() {
+      if (document.hidden) finish(linePress);
+    }
+    // 指针离开后可能收不到抬手，重新聚焦搜索时结束上次按压。
+    overlay.addEventListener('focusin', function (event) {
+      if (event.target.id === 'cv-line-search') finish(linePress);
+    });
+    document.addEventListener('pointerup', release, true);
+    document.addEventListener('pointercancel', release, true);
+    document.addEventListener('pointermove', recoverRelease, true);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return function () {
+      linePress = null;
+      document.removeEventListener('pointerup', release, true);
+      document.removeEventListener('pointercancel', release, true);
+      document.removeEventListener('pointermove', recoverRelease, true);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }
+
+  function playManualLine(index) {
+    var line = lineList[index];
+    if (line) playLine(line, true, null, 'manual');
+    return line;
   }
 
   function cityLabel() {
@@ -3598,6 +3679,13 @@
   function panelInput(event) {
     var el = event.target;
     if (!el) return;
+    if (el.id === 'cv-line-search') {
+      // 候选未上屏时保留上一次确认的结果，包括失焦先发来不带组合标记的 change。
+      if (lineCompositionInput !== el && !event.isComposing && event.inputType !== 'insertCompositionText') {
+        updateLineFilter(el);
+      }
+      return;
+    }
     if (el.id === 'cv-idle-search') {
       idleFilter = String(el.value || '').trim();
       var list = document.getElementById('cv-idle-list');
@@ -3753,11 +3841,25 @@
       assetsFetch(true);
       return;
     }
+    if (act === 'line-preview') {
+      playManualLine(Number(el.getAttribute('data-idx')));
+      return;
+    }
+    if (act === 'line-clear') {
+      var search = document.getElementById('cv-line-search');
+      if (search) {
+        search.value = '';
+        updateLineFilter(search);
+        search.focus();
+      }
+      return;
+    }
     if (act === 'line') {
       panelPickLine(Number(el.getAttribute('data-idx')), !!el.checked);
       return;
     }
     if (act === 'lines-all' || act === 'lines-none') {
+      if (lineFilter.trim()) return;
       if (act === 'lines-all') allowedLines = null;
       else {
         allowedLines = {};
@@ -3904,6 +4006,8 @@
     if (panelEl && panelEl.__cvCleanup) { try { panelEl.__cvCleanup(); } catch (error) {} }
     if (panelEl && panelEl.parentNode) panelEl.parentNode.removeChild(panelEl);
     panelEl = null;
+    lineFilter = '';
+    lineCompositionInput = null;
     setPanelBusy(false);
   }
 
@@ -3926,6 +4030,19 @@
     ].join('');
     panelEl.addEventListener('click', panelClick);
     panelEl.addEventListener('input', panelInput);
+    panelEl.addEventListener('compositionstart', function (event) {
+      if (event.target.id === 'cv-line-search') lineCompositionInput = event.target;
+    });
+    panelEl.addEventListener('compositionend', function (event) {
+      if (event.target.id !== 'cv-line-search') return;
+      lineCompositionInput = null;
+      updateLineFilter(event.target);
+    });
+    panelEl.addEventListener('keydown', function (event) {
+      if (event.key !== 'Enter' || !event.target || event.target.id !== 'cv-line-search') return;
+      event.stopPropagation();
+      if (!event.isComposing && event.keyCode !== 229) event.preventDefault();
+    });
     // type=time 在部分路径下只发 change（不发 input），两个都接上才不会漏掉用户改的时段
     panelEl.addEventListener('change', panelInput);
     document.body.appendChild(panelEl);
@@ -3958,7 +4075,9 @@
     document.addEventListener('pointerdown', outside, true);
     var onBlur = function () { closeSettingsOverlay(); };
     window.addEventListener('blur', onBlur);
+    var cleanupLinePress = bindLinePress(panelEl);
     panelEl.__cvCleanup = function () {
+      cleanupLinePress();
       document.removeEventListener('pointerdown', outside, true);
       window.removeEventListener('blur', onBlur);
       window.removeEventListener('resize', fitPanelCard);
@@ -4267,7 +4386,7 @@
             }
             if (node && typeof node.__columbinaLine === 'number') {
               /* 菜单点播也算手动：失败过的文件照样重试，和公开入口共用同一条路（6.2sol 第七批复核第 4 条） */
-              playLine(lineList[node.__columbinaLine], true, null, 'manual');
+              playManualLine(node.__columbinaLine);
               return undefined;
             }
             if (node && node.__columbinaPowerToggle) {
@@ -4726,10 +4845,8 @@
     },
     holdWork: function (ms) { var sp = getSprite(); if (!sp) return false; holdWorkBubble(sp, ms); return true; },
     playLine: function (idx) {
-      var line = lineList[idx];
-      if (!line) return null;
-      playLine(line, true, null, 'manual');
-      return subtitleOf(line);
+      var line = playManualLine(idx);
+      return line ? subtitleOf(line) : null;
     },
     menu: function () {
       return (bank.menu || []).map(function (group) {

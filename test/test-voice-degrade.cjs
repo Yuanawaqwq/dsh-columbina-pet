@@ -21,7 +21,7 @@ try {
 	check('入口按文件判定是否走原声',
 		/if \(officialFile && \(manual \|\| !failedOfficialFiles\[officialFile\] \|\| cooled\)\)/.test(voice));
 	check('自动路径有 30 秒冷却', /OFFICIAL_RETRY_COOLDOWN_MS = 30000;/.test(voice) && /failedOfficialAt\[officialFile\]/.test(voice));
-	check('菜单点播也算手动重试', voice.includes("playLine(lineList[node.__columbinaLine], true, null, 'manual');"));
+	check('菜单点播仍走共同的手动入口', voice.includes('playManualLine(node.__columbinaLine);'));
 	check('真正开口后清掉失败记录', /if \(failedOfficialFiles\[file\]\) delete failedOfficialFiles\[file\];/.test(voice));
 	check('修复成功后清空失败记录', /if \(data && data\.repaired\) clearFailedOfficialFiles\(\);/.test(voice));
 	check('手动点播入口带 manual', voice.includes("playLine(line, true, null, 'manual');"));
