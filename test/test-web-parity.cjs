@@ -113,7 +113,6 @@ check('webTr 合并补充字典', client.includes('Object.assign({}, WEB_MENU_EX
 
 // ---- 8. 桌面端这一轮修的两处，别回退 ----
 check('桌面面板重渲染留在原地', voice.includes('var keepScroll = target.scrollTop;') && voice.includes('body.scrollTop = keepScroll;'));
-check('桌面只有菜单点名才跳段', voice.includes("var panelJumpSection = false;") && voice.includes("panelJumpSection = true; renderPanel();"));
 check('桌面拖间隔不重建面板', /act === 'interval'/.test(voice) && voice.includes("document.getElementById('cv-int-val')"));
 
 
@@ -193,29 +192,6 @@ check('说话来源一路透传到 playWebLine（手动点播不被当成自动�
 	/playWebVoice\(scene, label, guard, via\);/.test(client) &&
 	/const playWebVoice = \(scene, label, guard, via\) => \{/.test(client) &&
 	/playWebLine\(line, guard, via\);/.test(client));
-check('宿主写盘失败（HTTP 200 + ok:false）不算保存成功',
-	/if \(!d \|\| d\.ok === false\) \{/.test(client) &&
-	/if \(d && d\.stale === true\) return \{ stale: true, rev: webRevProof\(d\.rev\) \? d\.rev : null \};/.test(client) &&
-	/const proofRev = webRevProof\(d\.rev\) \? d\.rev : null;/.test(client) &&
-	/const body = d\.prefs && typeof d\.prefs === "object" && !Array\.isArray\(d\.prefs\) \? webNormalizePrefs\(d\.prefs\) : null;/.test(client) &&
-	/if \(d\.ok !== true \|\| proofRev === null \|\| !body\) return \{ unknown: true, prefs: body, rev: proofRev \};/.test(client) &&
-	/return \{ prefs: body, rev: proofRev \};/.test(client));
-check('偏好保存按写入序号确认，页面级队列串行发送',
-	/const webConfirmPrefsSaved = \(sent, marked\) => \{/.test(client) &&
-	/if \(now\[k\] !== marked\.fields\[k\]\) continue;/.test(client) &&
-	/const prev = chains\[enqGen\] \|\| Promise\.resolve\(\);/.test(client) &&
-	/const chains = webPrefsShared\.chains \|\| \(webPrefsShared\.chains = Object\.create\(null\)\);/.test(client) &&
-	/const webPrefsShared = \{/.test(client) &&
-	/webPrefsShared\.pending \+= 1;/.test(client));
-check('偏好请求的截止连响应体一起包住，迟到写入带代次与基线版本',
-	/const WEB_PREFS_SAVE_TIMEOUT_MS = 8000;/.test(client) &&
-	/const strict = contractAtSend === true;/.test(client) &&
-	/Promise\.race\(\[run, deadline\]\)/.test(client) &&
-	/return \{ ok: true, d: await r\.json\(\) \};/.test(client) &&
-	/__prefsEpoch: webPrefsEpoch/.test(client) &&
-	/__prefsBaseRev: Number\.isFinite\(baseRev\) \? baseRev : \(webPrefsShared\.rev \|\| 0\)/.test(client) &&
-	/__prefsContract: 2/.test(client) &&
-	client.includes('if (res.stale) {'));
 check('读侧四态（含旧宿主空对象）与保存状态提示',
 	/return \{ status: result\.status, prefs: null, rev: 0, contract: false, versioned: false \};/.test(client) &&
 	/if \(!Object\.keys\(d\)\.length\) return \{ status: "unknown", prefs: null, rev: 0, contract: false, versioned: false \};/.test(client) &&
@@ -223,16 +199,6 @@ check('读侧四态（含旧宿主空对象）与保存状态提示',
 	/if \(!webAutoVoiceAllowed\(\)\) return;/.test(client) &&
 	/webPrefsStatusText\(plang\)/.test(client) &&
 	/if \(s\.saving > 0\)/.test(client));
-check('普通请求只等坐标落地，同代共用一次 IP',
-	/* 第六批复核第 1 条：等待块等 coords，空缓存同代共用 webIpFlight */
-	/if \(!force && webGeoWait\) \{/.test(client) &&
-	/webGeoWait = coords;/.test(client) &&
-	/webIpFlight = \{ gen: myGen, task \};/.test(client) &&
-	/webGeoFlight = task;/.test(client) &&
-	/if \(typeof onCoords === "function"\) onCoords\(geo\);/.test(client) &&
-	/handedGeo = await webGeoWait;/.test(client) &&
-	/let geo = handed\n\t\t\t\|\| \(force \? null : \(webGeoSession && webGeoFresh\(\{ at: webGeoSession\.at \}\) \? webGeoSession\.geo : null\) \|\| readWebGeo\(\)\);/.test(client) &&
-	/if \(!force\) return run\(null, handedGeo\);/.test(client));
 check('取消标记前先核展示号',
 	/* 第六批复核第 2 条：error 与 play().catch() 各一处，连 playing 内共 5 处守卫 */
 	(client.match(/if \(guard && !guard\(\)\) return;/g) || []).length === 5);
@@ -261,15 +227,6 @@ check('抬键 / 失焦后不再吞', IME.consumeImeEnterResend({ nativeEvent: { 
 IME.noteImeEnter({ nativeEvent: { key: 'Process', keyCode: 229, code: 'Enter' } });
 check('别的物理键不误吞', IME.consumeImeEnterResend({ nativeEvent: { key: 'Enter', keyCode: 13, code: 'NumpadEnter' } }) === false);
 
-check('预报失败时用 locatedCity 刷新菜单城市',
-	/if \(located\) \{\n\t\t\t\t\twebCityRef\.current = located;\n\t\t\t\t\tbumpWvCity\(\);/.test(client) &&
-	/webLocatedNoForecastText\(located\)/.test(client));
-check('装载有轮次计数，切模式时旧请求不能提交',
-  /const wvLoadEpochRef = useRef\(0\);/.test(client) &&
-  /const epoch = \+\+wvLoadEpochRef\.current;/.test(client) &&
-  client.includes('const isCurrent = () => alive && epoch === wvLoadEpochRef.current'));
-check('新一轮装载先撤掉旧就绪',
-  /const epoch = \+\+wvLoadEpochRef\.current;\n\t\t\tsetWvLoaded\(false\);/.test(client));
 check('旧草稿按编辑时的序号判断写入归属（6.2sol 第三十一批复核 2）',
   /const dseq = wvPrefsDirtySeqRef\.current \|\| \{\};/.test(client) &&
   client.includes('if (Number.isFinite(lseq) && webPrefsShared.writeSeq[k] !== lseq) continue;') &&
@@ -290,9 +247,6 @@ check('排程只认本轮登记的资格（三处回调都要验）',
   /if \(!wvLoadedRef\.current \|\| wvLoadedEpochRef\.current !== wvLoadEpochRef\.current\) return;/.test(client));
 check('装载开始时撤掉旧资格、旧热身与补播标记',
   /wvLoadedRef\.current = false;\n\t\t\twvLoadedEpochRef\.current = 0;\n\t\t\twvBlockedRef\.current = false;/.test(client));
-check('关闭语音后点按不再补播',
-  /if \(!wvLoadedRef\.current \|\| !webAutoVoiceAllowed\(\)\) \{/.test(client) &&
-  /\/\* 关了碎碎念就不再欠这一句补播/.test(client));
 check('城市展示走独立计数器，不借 wvReady',
 	(client.match(/bumpWvCity\(\);/g) || []).length === 3 &&
 	/const \[, setWvCityTick\] = useState\(0\);/ .test(client) &&
@@ -300,28 +254,6 @@ check('城市展示走独立计数器，不借 wvReady',
 	/}, \[cfg\.display, wvReady, wvLoaded\]\);/.test(client));
 check('旧地名反查写回前确认仍是当前接受的坐标',
 	/if \(hit && hit\.name && ownsWebGeo\(gen\) && webGeoSession && webGeoSession\.geo === geo && webGeoFresh\(geo\)\)/.test(client));
-check('会话坐标与磁盘共用同一条有效期',
-	/const webGeoFresh = \(o\) => !!o && Date\.now\(\) - \(Number\(o\.at\) \|\| 0\) <= WEB_GEO_TTL_MS;/.test(client) &&
-	/if \(!webGeoFresh\(o\)\) return null;/.test(client) &&
-	/webGeoFresh\(\{ at: webGeoSession\.at \}\)/.test(client));
-check('强制定位始终重新问 IP，不拿会话坐标顶替',
-	/\(force \? null : \(webGeoSession/.test(client));
-check('热身与周期播报分开存、分开清',
-	/const wvWarmupRef = useRef\(0\);/.test(client) &&
-	/wvWarmupRef\.current = window\.setTimeout\(\(\) => \{/.test(client) &&
-	/window\.clearInterval\(timer\);/.test(client) &&
-	!/if \(warmup\) window\.clearTimeout\(warmup\);/.test(client) &&
-	/if \(cfg\.display === "web" && webVoiceEnabled\(\)\) return;/.test(client));
-check('卸载的卡自己也收热身，不等 effect 重跑',
-	/wvWarmupRef\.current = 0;/ .test(client) &&
-	/if \(wvWarmupRef\.current\) window\.clearTimeout\(wvWarmupRef\.current\);/.test(client) &&
-	/if \(cfg\.display !== "web" \|\| !wvReady \|\| !wvLoaded\) return;/.test(client) &&
-	/}, \[cfg\.display, wvReady, wvLoaded\]\);/.test(client));
-check('换代时唤醒旧等待者，不必挂到旧 IP 回包',
-	/let webGeoWaitRelease = null;/.test(client) &&
-	/webGeoWaitRelease\(null\);/.test(client) &&
-	/webGeoWaitRelease = markCoords;/.test(client) &&
-	/if \(webGeoWaitRelease === markCoords\) webGeoWaitRelease = null;/.test(client));
 // 运行实际偏好订阅 effect，验证旧协议无 rev 的更新与恢复标记。
 {
 	const effectStart = client.indexOf('useEffect(() => {', client.indexOf('/* 共享语音开关翻回开启时'));

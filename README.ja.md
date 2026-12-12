@@ -6,7 +6,7 @@
 
 **『原神』（Genshin Impact）コロンビア 2D live デスクトップマスコット · DeepSeek Harness プラグイン**
 
-四つの姿 · 76 句の三言語オリジナルボイス · 天気予報 · 本物の物理演算 · スタンプの時間
+四つの姿 · 77 句の三言語オリジナルボイス · 天気予報 · 本物の物理演算 · スタンプの時間
 
 <p><a href="README.md">中文</a> | <a href="README.en.md">English</a> | <strong>日本語</strong></p>
 
@@ -28,7 +28,7 @@
 
 本リポジトリは [dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（MIT）の**2D 専用ブランチ**です。2D live の姿、ボイスセリフ、メニュー、物理演算を残してさらに深め、**まだ完成していなかった上流の 3D 姿切り替えは削除**しました。そのうえで天気予報と、オープンソースに必要なドキュメント・プレースホルダー・著作権表記を補っています。
 
-> 中文簡介：面向 DeepSeek Harness 的《原神》哥伦比娅 2D live 桌宠 —— 四套形象，76 句中／日／英官方语音并配同步字幕，天气播报，真实物理。上游的 3D 模式已刻意移除。素材授权见 [NOTICE.md](NOTICE.md)。
+> 中文簡介：面向 DeepSeek Harness 的《原神》哥伦比娅 2D live 桌宠 —— 四套形象，77 句中／日／英官方语音并配同步字幕，天气播报，真实物理。上游的 3D 模式已刻意移除。素材授权见 [NOTICE.md](NOTICE.md)。
 
 ## 今後の方針
 
@@ -51,6 +51,12 @@
 ## 更新のお知らせ
 
 > バージョンごとの詳細は [CHANGELOG.md](./CHANGELOG.md)、ダウンロードできるパッケージは [Releases](https://github.com/Yuanawaqwq/dsh-columbina-pet/releases) をご覧ください。最近のいくつかのバージョンはここに一段落を残し、**何を変えたか、設定を触る必要があるか**を説明します。
+
+### 1.2.11
+
+- 「サンドローネについて・ゼンマイ その三」が加わり、中国語・日本語・英語のボイスが各 77 件になりました。デスクトップ版と Web 版で「その二」の次に表示され、検索と試聴ができます。既存の番号や選択内容は変わりません。
+- DSH を完全に終了してから起動してください。音声が不足している場合は約 26.6 MB のアーカイブを取得し、欠落または空のファイルだけを補います。すべてそろっていれば再ダウンロードは不要です。
+- 素材チェックで不足しているボイスのタイトルを言語別に確認できます。複数のウィンドウから同時に修復してもインストールは一度だけで、中断後は再試行できます。
 
 ### 1.2.10
 
@@ -86,24 +92,12 @@
 - **性能**：保存時の設定読み込みを一回減らして競合を解消。ウェブ字幕は静止時にスタイルを書きません（毎秒 240 → 0 回）。HTTP メディアのレンジは一つのハンドルを再利用（`206` あたり 2 → 1 回）。デスクトップ bridge はストリーミング化し、20 MiB のホットリードでメインプロセスのピーク RSS 増分が 59.27 → 5.51 MiB、最初のチャンクが 22.70 → 2.85 ms になりました。
 - **テスト**：**19 ファイル / 722 アサーション**。`test/test-playback-lifecycle.cjs` を新規追加（104 個：吹き出しの所有権、自然終了後の余韻、取り消し時の即時収納、ウォッチドッグと遅延イベントの封じ込め）。モデル選択・DOM ガード・天気リクエストの合流に 16 個追加。
 
-### 1.2.7 · 2026-11-19
-
-> **天気だけの修正版**です。新機能も立ち絵・台詞の変更もありません。変わるのは体感の三点——押した瞬間に答える、地名が日本語／中国語で出る、古い記録が「いつの何時か」まで言う。**設定を変える必要はありません**。アップグレード後は DSH を**完全に終了して再起動**してください（変更はデスクトップ helper の `voice.js` のみ）。
-
-- **「今日の天気」を押すと本当に問い直します**：1.2.5 で「速さ」のために自動ローテーションの強制更新まで切ってしまい、連打しても同じキャッシュが 20 分間返っていました。今は手動クリックは必ず強制更新、キャッシュを使うのはバックグラウンドの自動ローテーションだけです。
-- **位置情報の期限切れで天気全体が落ちなくなりました**：座標が 24 時間を超えると毎回位置サービスに問い合わせ、それが不調だと天気も取れず数日前の記録しか出せませんでした。今は**手持ちの座標を先に使い**、裏で静かに更新します。再取得に失敗しても古い座標に戻るだけで、一文ごと失われることはありません。
-- **地名が日本語／中国語になります**：座標更新時に元の「広州」を引き継ぎます（更新サービスは英語名しか返さず、旧版は上書きして失っていました）。地名検索がタイムアウトしても諦めず、裏で続けて結果をキャッシュに書き戻します。起動時にも一度先に引いておきます。
-- **古い記録は「いつの何時か」まで書きます**：別の日の記録は「（古い記録・11-18 21:38）」、年をまたぐ場合は年も入ります。5 分以内のデータには注記しません。
-- **新しい答えに切り替わるとき、文字がその場で入れ替わりません**：新しいデータが届いたら古い吹き出しを引き、つなぎの一言「うん……もう一度見てみるね。」を最低 2 秒置いてから新しい答えを話します。通信が遅いときはそのまま立ち続けます。
-- **DSH 0.2.2-rc.4 / rc.5 対応**：`dsh.compatibility.dshReleases` に両方を追加。rc.5 の変更（拒否エラーコード、既定の検索プロバイダ）はペットには影響せず、従来どおり動作することを確認しました。
-- **テスト**：`test/test-127-weather.cjs` を新規追加（36 個：古い座標を先に使う、再取得失敗時のフォールバック、地名が遅くても天気を待たせない、タイムアウト後の書き戻し、20 分以内のキャッシュ命中、手動入口 3 か所）。合計 **16 ファイル / 373 アサーション**。
-
-> 1.2.6 以前のお知らせは [CHANGELOG.md](./CHANGELOG.md) に移しました。
+> 1.2.7 以前のお知らせは [CHANGELOG.md](./CHANGELOG.md) に移しました。
 
 ## 特徴
 
 - **四つの 2D live の姿**：`official`（公式スタンプ）、`nochoker`（アイマスクなし）、`open`（アイマスクあり・開眼）、`closed`（アイマスクあり・閉眼）。右クリックメニューの「2D live の姿」で即座に切り替わり、各セットが待機／クリック／ドラッグ／イベントのモーションツリーを備えています（計 246 本の webm）。
-- **三言語のオリジナルボイス**：コロンビアの公式ボイス 76 句を、中／日／英で 94 のクリップに整理しました。吹き替え言語と字幕言語は別々に設定できます。**音声があれば必ず字幕があり**、長いセリフは再生の進行に合わせて字幕を分割して切り替えます。
+- **三言語のオリジナルボイス**：コロンビアの公式ボイス 77 件を中国語・日本語・英語で収録し、別に短いクリップを 94 件用意しています。吹き替え言語と字幕言語は別々に設定できます。**音声があれば必ず字幕があり**、長いセリフは再生の進行に合わせて字幕を分割して切り替えます。
 - **場面に応じたつぶやき**：挨拶、真夜中、慰め、感謝、質問、遊び、友人、寝る前、真面目、おちゃめの十組のシーンプールから、時刻と最近の出番率で抽選し、連続では重複しません。起動から最初の 12 秒は静かにしています。
 - **作業中の吹き出しが優先**：ユーザーへ報告している最中は、ペットが吹き出しを奪いません。彼女の言葉が終わると自動で作業状態の吹き出しへ戻します。
 - **天気予報**：メニュー「天気 → 今日の天気」。まず吹き出しで概要（都市、天気、現在の気温、今日の気温の範囲）を出し、一拍おいてからオリジナルボイスで一言添えます。オフライン時はフォールバックのセリフを返し、固まることはありません。
@@ -131,7 +125,7 @@
 ### ボイスと字幕（三言語オリジナル）
 
 - 入口：右クリック「言語」→ **吹き替え言語／字幕言語／メニュー言語**をそれぞれ設定。
-- 76 句の公式ボイスを 94 のクリップに整理しました。長いセリフは再生の進行に合わせて字幕を分割し、**音声があれば必ず字幕があります**。
+- 公式ボイス 77 件と短いクリップ 94 件があります。長いセリフは再生の進行に合わせて字幕を分割し、**音声があれば必ず字幕があります**。
 - 「オリジナルボイス」では、どの句を再生するかをチェックできます（全選択／全解除／一句ずつ）。設定は `prefs.json` に保存されます。
 - **項目の表示（1.2.3）**：日本語・英語のメニューでは、各項目にその言語の公式セリフ見出し（`Chat: Singing` / `世間話・歌`）と本文プレビューが出ます。見出しはゲーム内テキストに従い、同じグループに一つしか見出しがない場合は「見出し + 番号」（`Elemental Skill · 1` / `元素スキル・1`）で書きます。
 
@@ -217,12 +211,12 @@
   npm test        # test/ 配下の全ケース：ゼロ依存・組み込みモジュールのみ・ネットワーク不使用
   ```
 
-- **29 テストファイル、1,545 アサーション**で、設定の同時保存、天気、音声再生、メディアの範囲読み取り、テスト実行の検証をカバーします。CI は `.github/workflows/ci.yml` で Node.js 22 と 24 を使用します。
+- **29 個のテストファイル**で、設定の同時保存、天気、音声再生、メディアの範囲読み取り、テスト実行の検証をカバーします。CI は `.github/workflows/ci.yml` で Node.js 22 と 24 を使用します。
 - リリース前に `node scripts/check-voice-asset.mjs` も実行します。ボイスパックは外置資産なので、オンラインにまだあるかを先に確かめます。
 
 ## パッケージサイズ：なぜこんなに大きいのか、どう小さくするか
 
-一言でいうと、**容量の 90 % 以上は四セットの 2D live 姿のモーションビデオ**で、コードは合わせて約 1.4 MB です。ボイスパック（33 MB）は 1.1.5 から外置され、パッケージには含まれていません。
+一言でいうと、**容量の 90 % 以上は四セットの 2D live 姿のモーションビデオ**で、コードは合わせて約 1.4 MB です。ボイスパック（26.6 MB）は 1.1.5 から外置され、パッケージには含まれていません。
 
 ### 容量の内訳（1.2.2 実測）
 
@@ -233,7 +227,7 @@
 | `assets/memes` | 1.4 MB | 12 枚の「時刻スタンプ」（静止画） |
 | `assets/pic` + `logo.png` | 0.5 MB | プレビュー画像とプラグインアイコン |
 | `lib` + `runtime` | 約 1.4 MB | ホストとレンダラー側のコード（`lib` 968 KB、`runtime` はクリップ音声を除いて約 0.5 MB） |
-| ボイスパック | **0（外置済み）** | 76 句 × 中／日／英のオリジナル。ダウンロード約 33 MB、展開後約 25.9 MB。初回起動時にバックグラウンドで `~/.dsh/columbina-pet/voice/official` へダウンロードします |
+| ボイスパック | **0（外置済み）** | 77 句 × 中／日／英のオリジナル。ダウンロード約 26.6 MB、展開後約 27.1 MB。初回起動時にバックグラウンドで `~/.dsh/columbina-pet/voice/official` へダウンロードします |
 
 webm を姿ごとに分けると：
 
@@ -327,11 +321,11 @@ npm install dsh-columbina-pet
 
 **DSH を完全に終了してから開き直します**（ウィンドウを閉じる、ページを再読み込みするだけでは再起動になりません）。
 
-### npm からインストール（1.2.10）
+### npm からインストール（1.2.11）
 
 ```bash
 cd ~/.dsh/profiles/<你的 profile>
-npm install dsh-columbina-pet@1.2.10
+npm install dsh-columbina-pet@1.2.11
 ```
 
 インストール後、同じく `dsh-columbina-pet` を profile の `dsh.profile.bundles` に追加し、**DSH を完全に終了してから開き直します**。
@@ -372,13 +366,13 @@ curl -o /dev/null -s -w 'npmmirror %{time_total}s
 | プラグインのインストール | `github:Yuanawaqwq/dsh-columbina-pet` | `https://ghfast.top/https://github.com/Yuanawaqwq/dsh-columbina-pet`（プレフィックスを `https://gh-proxy.com/` にしても可） |
 | 依存のインストール | `npm install` | `npm install --registry=https://registry.npmmirror.com` |
 | Electron ランタイム | `node scripts/ensure-electron.mjs` | 先に `DSH_PET_ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/` を設定し、同じコマンドを実行 |
-| ボイスパック（外置素材） | `node scripts/ensure-voice.mjs` | `DSH_VOICE_PACK_URL=https://ghfast.top/https://github.com/Yuanawaqwq/dsh-columbina-pet/releases/download/v1.1.4/dsh-columbina-pet-voice-1.1.4.tar.gz node scripts/ensure-voice.mjs` |
+| ボイスパック（外置素材） | `node scripts/ensure-voice.mjs` | `DSH_VOICE_PACK_URL=https://ghfast.top/https://github.com/Yuanawaqwq/dsh-columbina-pet/releases/download/v1.2.11/dsh-columbina-pet-voice-1.2.11.tar.gz node scripts/ensure-voice.mjs` |
 
 Windows PowerShell で環境変数を設定する場合：
 
 ```powershell
 $env:DSH_PET_ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
-$env:DSH_VOICE_PACK_URL = "https://ghfast.top/https://github.com/Yuanawaqwq/dsh-columbina-pet/releases/download/v1.1.4/dsh-columbina-pet-voice-1.1.4.tar.gz"
+$env:DSH_VOICE_PACK_URL = "https://ghfast.top/https://github.com/Yuanawaqwq/dsh-columbina-pet/releases/download/v1.2.11/dsh-columbina-pet-voice-1.2.11.tar.gz"
 ```
 
 > ミラーはいずれも第三者のサービスで、可用性は変わります。ダウンロードに失敗したら別のプレフィックスに替えるか、リポジトリ同梱の `dsh-columbina-pet-*.tar.gz` をそのまま使ってください（Release の添付にも完全版があります）。
@@ -450,7 +444,7 @@ node node_modules/dsh-columbina-pet/scripts/ensure-electron.mjs
 | --- | --- | --- |
 | バージョン一致 | `/healthz` の `version` と `activatedVersion` | 二つが同じ。違えば = パッケージを替えて再起動していない |
 | コード一致 | `buildSha256` と `activatedBuildSha256` | 同じ。違って `needsRestart: true` → DSH を完全に終了して開き直す |
-| ボイスパック | `/voice/health` の `voice.ready` / `voice.zh` | `true` / `76` |
+| ボイスパック | `/voice/health` の `voice.ready` と `voice.languages` | `ready` が `true` で、中国語・日本語・英語の `present` がそれぞれ `expected` と一致（現在は各 77 本） |
 | デスクトップ Helper | `/healthz` の `helperRunning` | デスクトップモードなら `true` が正常。Web モードでは `false` でも可 |
 
 ポートは DSH を起動するたびに変わるので、書き方は前の「ヘルスチェック」の節を参照してください。
@@ -481,7 +475,7 @@ node node_modules/dsh-columbina-pet/scripts/ensure-electron.mjs
 - コンソールの `[dsh-pet] 字幕丢弃 seq=…` は、その一句がより後ろの一句に押し出されたという意味です（正常な動作で、バグではありません）。
 - `[dsh-pet] 字幕跟音频 duration=未知` は**正常なフォールバック**です。音声が範囲取得に対応していない場合、字幕は再生の進行に合わせて延命されます（1.2.1 から）。
 - ブラウザのポリシー：ページが一度もクリックされるまで自動再生は止められます。**ページをどこでもいいので一度クリック**すると、ペットが一句補って再生します（コンソールに「補播」の記録が出ます）。
-- ボイスパックの欠落：`/voice/health` の `voice.zh` が 0 → 右クリックメニュー「ボイスパックと素材 → 修復」、または `curl -X POST …/voice/repair`。
+- ボイスの欠落：`/voice/health` の `voice.ready` が `false` の場合は、`voice.languages` で `present` が `expected` を下回る言語と、`missing` にある台詞名を確認します。右クリックメニューの「ボイスパックと素材 → 修復」を選ぶか、`curl -X POST …/voice/repair` を実行します。
 - 字幕が**画面の上部**に出るのは仕様です（足元のモーションを隠さないため）であり、位置の誤りではありません。
 
 ### 吹き出しに豆腐や文字化けが出る
@@ -504,14 +498,14 @@ node node_modules/dsh-columbina-pet/scripts/ensure-electron.mjs
 
 ### ボイスパックのダウンロード／検証に失敗する
 
-- まず `/voice/health` の `lastError`、次に `~/.dsh/columbina-pet/voice-pack.json` の marker（`version` は現在のバージョンであるべき）を見ます。
+- まず `/voice/health` の `lastError` を確認します。3 言語のボイスがそろっていれば、ホストの起動時と手動修復時に `~/.dsh/columbina-pet/voice-pack.json` の `version` が現在のバージョンに更新されます。
 - 手動で補う：`node node_modules/dsh-columbina-pet/scripts/ensure-voice.mjs`。`DSH_VOICE_PACK_URL` でミラーを指定できます。
 - sha256 の不一致は、たいていプロキシが内容を書き換えたか、途中までしか落ちていないのが原因です → `~/.dsh/columbina-pet/voice/` を削除して再ダウンロードしてください。
 - ボイスパックは外置なので、**プラグインを更新しても再ダウンロードされません**。
 
 ### 素材セルフチェックが赤くなる
 
-- 「ボイスパックと素材 → ワンタッチ計測」は本機のファイルを読むだけで、ネットワークは使いません。「修復」を押したときだけダウンロードします（約 31 MB、sha256 を一本ずつ検証）。
+- 「ボイスパックと素材 → ワンタッチ計測」はローカルファイルを読み取ります。「修復」でダウンロードが必要な場合は、アーカイブ（約 26.6 MB）の SHA-256 と、索引が要求するすべての音声ファイルがそろっていて空でないことを確認してから、不足分を補います。
 - 欠けているのが `webm` のモーションやスタンプなら、それらはパッケージ同梱です。ユーザーディレクトリの同名上書きファイルを削除すればパッケージ内の版へ戻ります。あるいはパッケージを入れ直してください。
 
 ### 完全にやり直したい
@@ -588,15 +582,15 @@ node node_modules/dsh-columbina-pet/scripts/ensure-electron.mjs
 ボイスは **classic script のサイドカー**です：`runtime/electron-helper/voice/voice.js`。Electron のページで直接動き、ビルドは不要です。
 
 - ボイス索引：`runtime/electron-helper/voice/voice-index.js`（`window.__COLUMBINA_VOICE`。セリフ表、意味グループ、四セットの skins、スタンプのタグを含む）。
-- 音声：`~/.dsh/columbina-pet/voice/official/<lang>/<file>.ogg` に外置（76 句 × 三言語、初回起動時にダウンロード。パッケージ内の `runtime/electron-helper/voice/official` は npm パッケージから除外済み）。94 本のクリップ音声は `runtime/electron-helper/voice/clips/` にあります。
+- 音声：`~/.dsh/columbina-pet/voice/official/<lang>/<file>.ogg` に外置（77 句 × 三言語、初回起動時にダウンロード。パッケージ内の `runtime/electron-helper/voice/official` は npm パッケージから除外済み）。94 本のクリップ音声は `runtime/electron-helper/voice/clips/` にあります。
 - 設定のミラー：`runtime/electron-helper/voice/voice-settings.js` は既定値の静的コピーです。メニューでの調整はブラウザの `localStorage` にも書き込まれます（キー `columbina-voice-local-v1`）。
 - セリフを追加したい：`voice-index.js` の `lines` / `menu` に項目を足し、音声を対応する言語ディレクトリへ置いて、デスクトップマスコットを再起動すれば完了です。メニューのラベルはセリフのインデックスにマップされるので、ラベルを変えたら `menu` も忘れずに合わせてください。
 - キャラクターを替えたい：四セットの `webm` モーション、`assets/memes`、`voice/official/*`、`voice-index.js` を差し替え、`assets/config.jsonc` の名前と人格設定を自分のキャラクターに変えてください。
 
-**ボイスパックは外置で、npm パッケージ本体には入っていません。** 新規ユーザーは初回起動時に `scripts/ensure-voice.mjs` がダウンロードします（約 33 MB、sha256 検証付き。失敗すると `gh-proxy.com` / `ghfast.top` のミラーへ順に切り替えます）。そのアドレスは `package.json` の `voicePack.url` に書かれ、**v1.1.4 の Release 資産**に固定されています——この資産は世界中の新規ユーザーにとって**唯一の音声ソース**であり、不変のアーカイブです：
+**ボイスパックは外置で、npm パッケージ本体には入っていません。** 新規ユーザーは初回起動時に `scripts/ensure-voice.mjs` がダウンロードします（約 26.6 MB、sha256 検証付き。失敗すると `ghfast.top`、`gh-proxy.com` の順にミラーへ切り替えます）。`package.json` の `voicePack.url` は **v1.2.11 の音声アーカイブ**を指定しています。旧版が利用する v1.1.4 のアーカイブも引き続き必要です。
 
 - **削除も置き換えもしないでください。** 消すと新規ユーザーは黙って「オリジナルなし」へ降格し、`/voice/repair` でも直せません。
-- リリース前に `node scripts/check-voice-asset.mjs` を一度実行します（秒単位、HEAD を一つ投げるだけ）。資産が 404 かサイズ不一致ならそのまま失敗します。本機から github.com に届かないときは自動でミラーで判定し、警告を出すだけで、資産の消失と誤判定しません。
+- リリース前に `node scripts/check-voice-asset.mjs` を実行します。既定では配布元に HEAD リクエストを送り、404 や 410 を含むリクエスト失敗時は `gh-proxy.com`、`ghfast.top` の順に試します。`--sha` を付けるとアーカイブ（約 26.6 MB）をダウンロードし、サイズ、SHA-256、3 言語の音声ファイル一覧を検証します。GET に失敗した場合も次の取得先を試し、検証で不一致が見つかった場合はその時点で終了します。どの取得先でも確認を完了できなかった場合、配布元の HEAD が 404 または 410 なら終了コードは 1、その他のネットワーク障害では既定で 3、`--strict` 付きで 1 です。
 - 将来ほんとうに音声内容を更新するときは「新しい Release 資産を立てる + `voicePack.url` と `sha256` を同時に変える」で行い、旧ファイルをその場で上書きしないでください。
 
 > 設定パネルは**このプラグイン自身の実装**です：Web 側はページ内に、デスクトップ側はペットのウィンドウ内に展開されます。姉妹プラグイン [dsh-columbina-theme](https://github.com/Columbina-sn/dsh-columbina-theme) が提供するのはテーマスキン（配色、背景、BGM など）で、**任意**です。入れなくてもメニューと設定パネルには影響しません。

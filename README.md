@@ -6,7 +6,7 @@
 
 **《原神》哥伦比娅 2D live 桌宠 · DeepSeek Harness 插件**
 
-四套形象 · 76 句三语原声台词 · 天气播报 · 真实物理 · 表情包时刻
+四套形象 · 77 句三语原声台词 · 天气播报 · 真实物理 · 表情包时刻
 
 <p><strong>中文</strong> | <a href="README.en.md">English</a> | <a href="README.ja.md">日本語</a></p>
 
@@ -28,7 +28,7 @@
 
 本仓库是 [dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（MIT）的**2D 专用分支**：保留并深化了 2D live 形象、语音台词、菜单与物理，**移除了尚未完善的上游 3D 形象切换**，补上了天气播报与开源所需的文档、占位与版权说明。
 
-> 英文简介：A 2D live desktop pet of Columbina (Genshin Impact) for DeepSeek Harness — four sprite sets, 76 official voice lines in zh/ja/en with synced subtitles, weather reports, and real physics. 3D mode from upstream has been removed on purpose. See [NOTICE.md](NOTICE.md) for asset licensing.
+> 英文简介：A 2D live desktop pet of Columbina (Genshin Impact) for DeepSeek Harness — four sprite sets, 77 official voice lines in zh/ja/en with synced subtitles, weather reports, and real physics. 3D mode from upstream has been removed on purpose. See [NOTICE.md](NOTICE.md) for asset licensing.
 
 ## 关于后续
 
@@ -51,6 +51,12 @@
 ## 更新公告
 
 > 逐版本明细见 [CHANGELOG.md](./CHANGELOG.md)；可下载的包见 [Releases](https://github.com/Yuanawaqwq/dsh-columbina-pet/releases)。最近几个版本会在这里留一段，说明**改了什么、要不要动设置**。
+
+### 1.2.11
+
+- 新增「关于桑多涅·发条其三」。桌面和网页均可搜索、试听 77 句中、日、英原声。「其三」排在「其二」之后，原有台词编号和自选列表不变。
+- 完整退出并重开 DSH。旧版用户首次补齐音轨时会下载约 26.6 MB 的语音包，只写入缺少或为空的文件。已经齐全的语音库无需重下。
+- 素材自检按语言列出缺少的台词。多个窗口同时修复时共用一次安装，下载中断后可再次修复。
 
 ### 1.2.10
 
@@ -86,24 +92,12 @@
 - **性能**：保存配置少读一次文件并去掉竞态；网页字幕浮层静止时不再反复写样式（每秒 240 → 0 次）；HTTP 媒体分段每段少打开一次句柄；桌面 bridge 改为流式读取，20 MiB 热读的主进程峰值内存增量从 59.27 MiB 降到 5.51 MiB，首块从 22.70 ms 降到 2.85 ms。
 - **测试**：**19 文件 / 722 断言**；新增 `test/test-playback-lifecycle.cjs`（104 条：气泡认号、末片余量、取消即收、看门狗与迟到事件封口）；模型下拉、DOM 守卫与天气合流补 16 条断言。
 
-### 1.2.7 · 2026-11-19
-
-> 一次**天气专项修复**：不加新功能、不动形象与台词。改的是三处体感——点下去就有反应、地名说中文、旧数据说清是哪一天的几点。**不需要动任何设置**；升级后请**完整退出 DSH 再打开**（改的是桌面 helper 里的 `voice.js`）。
-
-- **手动点「今天的天气」会真的去问**：1.2.5 为了「快」把自动轮转的强制刷新一起关掉了，结果连点几次拿到的都是同一份缓存，要等 20 分钟才更新。现在手动点击一律强制刷新，只有后台自动轮转才吃缓存——点几次就问几次。
-- **位置缓存过期不再拖垮整句天气**：以前坐标超过 24 小时，每次点击都要现问一次定位服务；定位服务不稳就连不上天气，只能端出几天前的旧记录。现在**手里有旧坐标就先用**，后台再悄悄换新的；重新定位失败也退回旧坐标，不再把整句话一起丢掉。
-- **地名说中文了**：坐标刷新时会把原来的「广州」接住（刷新服务只回英文名，旧版一覆盖就丢了中文）；查中文名超时也不再放弃——后台继续查，查到了自己写回缓存，下一次就是中文。开机时还会顺手补一次，不用等你点。
-- **旧数据说清是哪一天的几点**：跨天的旧记录写成「（旧数据 · 11-18 21:38）」，跨年带年份；5 分钟内的数据不标「旧数据」。
-- **换新的不再原地跳字**：新数据回来时先把旧气泡收起来，垫一句「唔……让我再看一眼。」（英 / 日同步），至少停 2 秒；数据回得晚就一直挂着，不会闪一下就没。
-- **兼容 DSH 0.2.2-rc.4 / rc.5**：`dsh.compatibility.dshReleases` 补上这两版。rc.5 的改动（拒答错误码、默认搜索源）与桌宠无关，实测照常运行。
-- **测试**：新增 `test/test-127-weather.cjs`（36 条断言：过期坐标先用手感、重新定位失败退回旧坐标、地名慢不拖天气、地名超时后后台写回、20 分钟内命中缓存、三处手动入口）。总数 **16 文件 / 373 断言**。
-
-> 1.2.6 及更早版本的公告已移入 [CHANGELOG.md](./CHANGELOG.md)。
+> 1.2.7 及更早版本的公告已移入 [CHANGELOG.md](./CHANGELOG.md)。
 
 ## 特性
 
 - **四套 2D live 形象**：`official`（官方表情包）、`nochoker`（去眼罩）、`open`（带眼罩·睁眼）、`closed`（带眼罩·闭眼）。右键菜单「2D live 形象」即时切换，每套自带待机 / 点击 / 拖拽 / 事件动作树（共 246 个 webm）。
-- **三语原声台词**：76 句哥伦比娅官方语音，按中 / 日 / 英整理为 94 段切片。配音语言与字幕语言分开设置；**有声音必有字幕**，一句长台词会按播放进度分段换字幕。
+- **三语原声台词**：77 句哥伦比娅官方语音，提供中 / 日 / 英三种配音，另有 94 段短语音。配音语言与字幕语言分开设置；**有声音必有字幕**，一句长台词会按播放进度分段换字幕。
 - **按场景碎碎念**：问候、午夜、安慰、感谢、提问、玩耍、友人、睡前、认真、俏皮十组场景池，按时间与近期出镜率抽签，不连续重复；开局前 12 秒保持安静。
 - **工作气泡优先**：正在向用户汇报时，桌宠不会抢走气泡；它的话结束后自动把气泡还给工作状态。
 - **天气播报**：菜单「天气 → 今天的天气」，先用气泡给出摘要（城市、天气、当前温度、今日温度区间），隔一拍再用原声台词接一句应景的话；断网时给一句兜底台词，不会卡死。
@@ -132,7 +126,7 @@
 ### 语音与字幕（三语原声）
 
 - 入口：右键「语言」→ 分别设置**配音语言 / 字幕语言 / 菜单语言**。
-- 76 句官方语音整理成 94 段切片；一句长台词会按播放进度分段换字幕，**有声音必有字幕**。
+- 77 句官方语音，另有 94 段短语音；一句长台词会按播放进度分段换字幕，**有声音必有字幕**。
 - 「原声台词」里可以勾选只播哪几句（全选 / 全不选 / 逐句勾），设置落 `prefs.json`。
 - **条目形态（1.2.3）**：日文 / 英文菜单里每句显示该语言的官方台词标题（`Chat: Singing` / `世間話・歌`）加正文摘要；标题照游戏内文本，同组多句写成「组名 + 行号」（`Elemental Skill · 1` / `元素スキル・1`）。
 
@@ -218,12 +212,12 @@
   npm test        # test/ 下全部用例：零依赖、纯内置模块、不联网
   ```
 
-- **29 个测试文件、1545 条断言**，覆盖偏好并发、天气、播放生命周期、媒体分段及测试运行器护栏。CI 在 `.github/workflows/ci.yml`，使用 Node.js 22 和 24。
+- **29 个测试文件**，覆盖偏好并发、天气、播放生命周期、媒体分段及测试运行器护栏。CI 在 `.github/workflows/ci.yml`，使用 Node.js 22 和 24。
 - 发版前另跑 `node scripts/check-voice-asset.mjs`：语音包是外置资产，提前确认线上还在。
 
 ## 包体积：为什么这么大、怎么变小
 
-一句话：**超过 90% 的体积是四套 2D live 形象的动作视频**，代码加起来约 1.4 MB。语音包（33 MB）从 1.1.5 起就外置了，不在包里。
+一句话：**超过 90% 的体积是四套 2D live 形象的动作视频**，代码加起来约 1.4 MB。语音包（26.6 MB）从 1.1.5 起就外置了，不在包里。
 
 ### 体积构成（1.2.2 实测）
 
@@ -234,7 +228,7 @@
 | `assets/memes` | 1.4 MB | 12 张「时刻表情包」（静态图） |
 | `assets/pic` + `logo.png` | 0.5 MB | 预览图与插件图标 |
 | `lib` + `runtime` | 约 1.4 MB | 宿主与渲染端代码（`lib` 968 KB，`runtime` 去掉切片音频后约 0.5 MB） |
-| 语音包 | **0（已外置）** | 76 句 × 中文/日文/英文原声，下载约 33 MB、落盘约 25.9 MB，首次启动后台下载到 `~/.dsh/columbina-pet/voice/official` |
+| 语音包 | **0（已外置）** | 77 句 × 中文/日文/英文原声，下载约 26.6 MB、落盘约 27.1 MB，首次启动后台下载到 `~/.dsh/columbina-pet/voice/official` |
 
 webm 按形象拆开：
 
@@ -328,11 +322,11 @@ npm install dsh-columbina-pet
 
 **完整退出 DSH 再打开**（关窗口、刷新页面都不算重启）。
 
-### 从 npm 安装（1.2.10）
+### 从 npm 安装（1.2.11）
 
 ```bash
 cd ~/.dsh/profiles/<你的 profile>
-npm install dsh-columbina-pet@1.2.10
+npm install dsh-columbina-pet@1.2.11
 ```
 
 装完同样把 `dsh-columbina-pet` 加进 profile 的 `dsh.profile.bundles`，然后**完整退出 DSH 再打开**。
@@ -373,13 +367,13 @@ curl -o /dev/null -s -w 'npmmirror %{time_total}s
 | 插件安装 | `github:Yuanawaqwq/dsh-columbina-pet` | `https://ghfast.top/https://github.com/Yuanawaqwq/dsh-columbina-pet`（或把前缀换成 `https://gh-proxy.com/`） |
 | 依赖安装 | `npm install` | `npm install --registry=https://registry.npmmirror.com` |
 | Electron 运行时 | `node scripts/ensure-electron.mjs` | 先设 `DSH_PET_ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`，再运行同一命令 |
-| 语音包（外置素材） | `node scripts/ensure-voice.mjs` | `DSH_VOICE_PACK_URL=https://ghfast.top/https://github.com/Yuanawaqwq/dsh-columbina-pet/releases/download/v1.1.4/dsh-columbina-pet-voice-1.1.4.tar.gz node scripts/ensure-voice.mjs` |
+| 语音包（外置素材） | `node scripts/ensure-voice.mjs` | `DSH_VOICE_PACK_URL=https://ghfast.top/https://github.com/Yuanawaqwq/dsh-columbina-pet/releases/download/v1.2.11/dsh-columbina-pet-voice-1.2.11.tar.gz node scripts/ensure-voice.mjs` |
 
 Windows PowerShell 里设置环境变量：
 
 ```powershell
 $env:DSH_PET_ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
-$env:DSH_VOICE_PACK_URL = "https://ghfast.top/https://github.com/Yuanawaqwq/dsh-columbina-pet/releases/download/v1.1.4/dsh-columbina-pet-voice-1.1.4.tar.gz"
+$env:DSH_VOICE_PACK_URL = "https://ghfast.top/https://github.com/Yuanawaqwq/dsh-columbina-pet/releases/download/v1.2.11/dsh-columbina-pet-voice-1.2.11.tar.gz"
 ```
 
 > 镜像都是第三方服务，可用性会变；下载失败就换一个前缀，或直接走仓库自带的 `dsh-columbina-pet-*.tar.gz`（Release 附件里另有一份完整包）。
@@ -451,7 +445,7 @@ node node_modules/dsh-columbina-pet/scripts/ensure-electron.mjs
 | --- | --- | --- |
 | 版本一致 | `/healthz` 的 `version` 与 `activatedVersion` | 两个相同；不同 = 换了包没重启 |
 | 代码一致 | `buildSha256` 与 `activatedBuildSha256` | 相同；不同且 `needsRestart: true` → 完整退出 DSH 重开 |
-| 语音包 | `/voice/health` 的 `voice.ready` / `voice.zh` | `true` / `76` |
+| 语音包 | `/voice/health` 的 `voice.ready` 和 `voice.languages` | `ready` 为 `true`，中、日、英的 `present` 均等于 `expected`（当前各 77） |
 | 桌面 Helper | `/healthz` 的 `helperRunning` | 桌面模式应为 `true`；网页模式可以是 `false` |
 
 端口每次启动 DSH 都会变，写法见上一节「健康检查」。
@@ -482,7 +476,7 @@ node node_modules/dsh-columbina-pet/scripts/ensure-electron.mjs
 - 控制台 `[dsh-pet] 字幕丢弃 seq=…` 表示那一句被更晚的一句顶掉了（正常行为，不是 bug）。
 - `[dsh-pet] 字幕跟音频 duration=未知` 是**正常兜底**：音频不支持分段取字节时，字幕改按播放进度续命（1.2.1 起）。
 - 浏览器策略：页面还没被点过之前，自动播放会被拦。**随便点一下页面**，桌宠会补播一句（控制台有「补播」记录）。
-- 语音包缺失：`/voice/health` 里 `voice.zh` 为 0 → 右键菜单「语音包与素材 → 修复」，或 `curl -X POST …/voice/repair`。
+- 语音包缺失：`/voice/health` 的 `voice.ready` 为 `false` 时，查看 `voice.languages` 中哪种语言的 `present` 少于 `expected`，以及 `missing` 列出的缺件标题。右键菜单选「语音包与素材 → 修复」，或运行 `curl -X POST …/voice/repair`。
 - 字幕在**画面顶部**是设计如此（避免压住脚边动作），不是位置错了。
 
 ### 气泡出现方块 / 乱码
@@ -505,14 +499,14 @@ node node_modules/dsh-columbina-pet/scripts/ensure-electron.mjs
 
 ### 语音包下载 / 校验失败
 
-- 先看 `/voice/health` 的 `lastError`，再看 `~/.dsh/columbina-pet/voice-pack.json` 的 marker（`version` 应为当前版本）。
+- 先看 `/voice/health` 的 `lastError`。三语音轨齐全时，宿主启动和手动修复都会把 `~/.dsh/columbina-pet/voice-pack.json` 的 `version` 刷新到当前版本。
 - 手动补：`node node_modules/dsh-columbina-pet/scripts/ensure-voice.mjs`；可用 `DSH_VOICE_PACK_URL` 指定镜像。
 - sha256 不符通常是代理改写了内容或下了一半 → 删掉 `~/.dsh/columbina-pet/voice/` 重新下载。
 - 语音包是外置的，**升级插件不会重新下载**。
 
 ### 素材自检报红
 
-- 「语音包与素材 → 一键数」只读本机文件、不联网；只有点「修复」才会下载（约 31 MB，逐个校验 sha256）。
+- 「语音包与素材 → 一键数」只读本机文件。点「修复」后，如需下载，安装器会校验语音归档（约 26.6 MB）的 SHA-256，并确认索引要求的每条音轨都存在且非空，再补齐本机缺少的音轨。
 - 缺的是 `webm` 动作或表情包时，它们随包发布：从用户目录删掉同名覆盖文件即可回落到包内版本，或重装一次包。
 
 ### 想彻底重来
@@ -589,15 +583,15 @@ node node_modules/dsh-columbina-pet/scripts/ensure-electron.mjs
 语音是一个 **classic script sidecar**：`runtime/electron-helper/voice/voice.js`，在 Electron 页面里直接跑，不需要构建。
 
 - 语音索引：`runtime/electron-helper/voice/voice-index.js`（`window.__COLUMBINA_VOICE`，含台词表、语义词组、四套 skins、表情包标签）。
-- 音频：外置在 `~/.dsh/columbina-pet/voice/official/<lang>/<file>.ogg`（76 句 × 三语，首次启动下载；包内的 `runtime/electron-helper/voice/official` 已从 npm 包排除）。94 段切片音频在 `runtime/electron-helper/voice/clips/`。
+- 音频：外置在 `~/.dsh/columbina-pet/voice/official/<lang>/<file>.ogg`（77 句 × 三语，首次启动下载；包内的 `runtime/electron-helper/voice/official` 已从 npm 包排除）。94 段切片音频在 `runtime/electron-helper/voice/clips/`。
 - 设置镜像：`runtime/electron-helper/voice/voice-settings.js` 是默认值的静态副本；菜单里的调整也会写进浏览器 `localStorage`（键 `columbina-voice-local-v1`）。
 - 想加台词：在 `voice-index.js` 的 `lines` / `menu` 里加条目，把音频放进对应语言目录，重启桌宠即可。菜单标签会映射到台词下标，改标签别忘了同步改 `menu`。
 - 想换角色：替换四套 `webm` 动作、`assets/memes`、`voice/official/*` 与 `voice-index.js`，再把 `assets/config.jsonc` 里的名字与人设改成你的角色。
 
-**语音包是外置的，不在 npm 包体里。** 新装用户首次启动时由 `scripts/ensure-voice.mjs` 下载（约 33 MB，带 sha256 校验，失败会依次换 `gh-proxy.com` / `ghfast.top` 镜像）。它的地址写在 `package.json` 的 `voicePack.url`，钉在 **v1.1.4 那个 Release 资产**上——那份资产是全世界新装用户**唯一的语音来源**，属于不可变归档：
+**语音包是外置的，不在 npm 包体里。** 新装用户首次启动时由 `scripts/ensure-voice.mjs` 下载（约 26.6 MB，带 sha256 校验，失败会依次换 `ghfast.top` / `gh-proxy.com` 镜像）。`package.json` 的 `voicePack.url` 指向 **v1.2.11 的语音归档**。旧版本仍依赖 v1.1.4 的归档，两个版本的文件都要保留。
 
 - **不要删除、不要替换**它。删掉之后新装用户只会静默降级成「无原声」，`/voice/repair` 也修不回来。
-- 发版前跑一次 `node scripts/check-voice-asset.mjs`（秒级，只发一个 HEAD）：资产 404 或大小不符会直接失败；本机到 github.com 不通时会自动用镜像判定，只报警告、不误判成资产丢失。
+- 发版前运行 `node scripts/check-voice-asset.mjs`。默认用 HEAD 探测主源，请求失败时（含 404 或 410）依次试 `gh-proxy.com`、`ghfast.top`。加 `--sha` 会下载约 26.6 MB 的归档，检查大小、SHA-256 和三语音轨清单，GET 请求失败也会换源。校验不符时立即失败。所有来源均无法完成检查时，主源 HEAD 返回 404 或 410 则退出码为 1，其余网络故障默认返回 3，加 `--strict` 返回 1。
 - 将来真要更新语音内容，走「新开一个 Release 资产 + 同时改 `voicePack.url` 与 `sha256`」，别原地覆盖旧文件。
 
 > 设置面板是**本插件自己实现**的：网页端铺在页面里，桌面端在宠物窗口内。姊妹插件 [dsh-columbina-theme](https://github.com/Columbina-sn/dsh-columbina-theme) 提供的是主题皮肤（换色、背景、BGM 等），**可选**，不装也不影响菜单与设置面板。

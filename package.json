@@ -1,7 +1,7 @@
 {
   "name": "dsh-columbina-pet",
-  "version": "1.2.10",
-  "description": "《原神》哥伦比娅 2D live 桌宠 —— 四套形象、76 句三语原声台词、天气播报、真实物理。DeepSeek Harness 插件（基于 dsh-pet 0.3.8，已移除 3D 形象切换）。",
+  "version": "1.2.11",
+  "description": "《原神》哥伦比娅 2D live 桌宠 —— 四套形象、77 句三语原声台词、天气播报、真实物理。DeepSeek Harness 插件（基于 dsh-pet 0.3.8，已移除 3D 形象切换）。",
   "icon": "assets/logo.png",
   "keywords": [
     "dsh",
@@ -69,9 +69,9 @@
     "check": "node --check lib/index.js && node --check lib/client.js"
   },
   "voicePack": {
-    "url": "https://github.com/Yuanawaqwq/dsh-columbina-pet/releases/download/v1.1.4/dsh-columbina-pet-voice-1.1.4.tar.gz",
-    "sha256": "9de60b37b9f808924d752175c6a78934a51d71277d31862dfcabaccd83375d1b",
-    "bytes": 32933606
+    "url": "https://github.com/Yuanawaqwq/dsh-columbina-pet/releases/download/v1.2.11/dsh-columbina-pet-voice-1.2.11.tar.gz",
+    "sha256": "9369798e08a45374a780bd86e0fbb99e68bc242dae03ea0cb98c3a2956cef426",
+    "bytes": 26582467
   },
   "license": "MIT",
   "engines": {

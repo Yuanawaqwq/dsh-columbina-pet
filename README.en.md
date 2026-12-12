@@ -6,7 +6,7 @@
 
 **Columbina (Genshin Impact) 2D live desktop pet · DeepSeek Harness plugin**
 
-Four sprite sets · 76 official voice lines in three languages · Weather reports · Real physics · Meme moments
+Four sprite sets · 77 official voice lines in three languages · Weather reports · Real physics · Meme moments
 
 <p><a href="README.md">中文</a> | <strong>English</strong> | <a href="README.ja.md">日本語</a></p>
 
@@ -28,7 +28,7 @@ Columbina — "Damselette", Third Seat of the Fatui Harbingers in Genshin Impact
 
 This repository is the **2D-only fork** of [dsh-pet](https://github.com/PC2005-cloud/dsh-pet) (MIT): it keeps and deepens the 2D live sprites, voice lines, menus and physics, **removes the upstream 3D sprite switching, which was never finished**, and adds weather reports along with the docs, placeholders and copyright notes an open-source release needs.
 
-> 中文简介：一款跑在 DeepSeek Harness 上的《原神》哥伦比娅 2D live 桌宠——四套形象、76 句中 / 日 / 英官方原声台词并配同步字幕、天气播报与真实物理。上游的 3D 模式已被特意移除。素材授权见 [NOTICE.md](NOTICE.md)。
+> 中文简介：一款跑在 DeepSeek Harness 上的《原神》哥伦比娅 2D live 桌宠——四套形象、77 句中 / 日 / 英官方原声台词并配同步字幕、天气播报与真实物理。上游的 3D 模式已被特意移除。素材授权见 [NOTICE.md](NOTICE.md)。
 
 ## What comes next
 
@@ -51,6 +51,12 @@ Let me put the expectations up front:
 ## Release notes
 
 > Version-by-version details live in [CHANGELOG.md](./CHANGELOG.md); downloadable packages are on [Releases](https://github.com/Yuanawaqwq/dsh-columbina-pet/releases). Recent releases get a section here explaining **what changed and whether you need to touch your settings**.
+
+### 1.2.11
+
+- “About Sandrone: Clockwork Nature III” brings the total to 77 lines in Chinese, Japanese and English. Search or preview it after Part II on desktop and web. Existing IDs and selections stay the same.
+- Fully quit and restart DSH. If any tracks are missing, the installer downloads the 26.6 MB archive once and fills in only missing or empty files. Complete libraries skip the download.
+- Asset checks list missing titles by language. Concurrent repairs share one installation, and you can retry after an interruption.
 
 ### 1.2.10
 
@@ -86,24 +92,12 @@ This maintenance release improves preference saving, weather reports, and deskto
 - **Performance**: one fewer config read per save and no race between the two pre-checks; web subtitle styles are written only when geometry moves more than 0.5 px (240 → 0 writes/s when still); HTTP media ranges reuse one file handle (2 → 1 opens per `206`); the desktop bridge now streams assets — 20 MiB hot-read peak RSS delta 59.27 → 5.51 MiB, first chunk 22.70 → 2.85 ms.
 - **Tests**: **19 files / 722 assertions**; new `test/test-playback-lifecycle.cjs` (104 assertions: bubble ownership, tail on natural end, immediate retract on cancel, watchdog and late-event sealing); plus 16 assertions for the model dropdown, DOM guards and weather request merging.
 
-### 1.2.7 · 2026-11-19
-
-> A **weather-only fix release**: no new features, no sprite or voice-line changes. Three things feel different — the answer comes the moment you click, the city name is in your language, and stale readings say which day they are from. **No setting needs to change**; please **fully quit and reopen DSH** after upgrading (only `voice.js` inside the desktop helper changed).
-
-- **Clicking "today's weather" actually asks again**: 1.2.5 turned off the forced refresh along with the automatic rotation, so repeated clicks returned the same cached reading for up to 20 minutes. Manual clicks now always force a refresh; only the automatic background rotation uses the cache.
-- **An expired location no longer takes the whole answer down**: once the coordinates were older than 24 hours, every click re-queried the geolocation service; when that service hiccuped the weather could not be reached at all and only an old reading was left. The saved coordinates are now **used first** and refreshed quietly in the background, and a failed re-locate falls back to the saved ones instead of failing the whole sentence.
-- **The city name is localized**: refreshing the coordinates no longer drops the Chinese name (the lookup service only answers in English, and the old build let it overwrite). A slow name lookup is no longer abandoned on timeout — it keeps running and writes its result back to the cache. The name is also warmed once at startup instead of waiting for your click.
-- **Stale readings say when they are from**: readings from another day read "older reading, 11-18 21:38", with the year when it differs; anything under 5 minutes old is not labelled at all.
-- **No more text jumping in place**: when the fresh reading arrives the old bubble retracts, a short bridge line ("Mm... let me take another look.", also in Chinese and Japanese) fills the gap for at least 2 s, and it keeps standing while the network is still slow.
-- **DSH 0.2.2-rc.4 / rc.5 compatibility**: both are listed in `dsh.compatibility.dshReleases`. The rc.5 changes (refusal error code, default search provider) do not touch the pet; verified running as before.
-- **Tests**: new `test/test-127-weather.cjs` (36 assertions: saved-coordinate-first, re-locate fallback, a slow city lookup not delaying the weather, the lookup writing back after the timeout, cache hits inside 20 minutes, all three manual entry points). **16 files / 373 assertions** in total.
-
-> Release notes for 1.2.6 and earlier now live in [CHANGELOG.md](./CHANGELOG.md).
+> Release notes for 1.2.7 and earlier now live in [CHANGELOG.md](./CHANGELOG.md).
 
 ## Features
 
 - **Four 2D live sprite sets**: `official` (official emote pack), `nochoker` (no eyepatch), `open` (eyepatch · eyes open) and `closed` (eyepatch · eyes closed). Switch them instantly under "2D live sprite" in the context menu; each set carries its own idle / click / drag / event animation tree (246 webm files in total).
-- **Official voice lines in three languages**: 76 official Columbina voice lines, arranged into 94 clips in Chinese / Japanese / English. The voice language and the subtitle language are configured separately; **wherever there is audio there is a subtitle**, and a long line swaps subtitles as it plays.
+- **Official voice lines in three languages**: 77 official Columbina lines in Chinese, Japanese and English, plus 94 short clips. The voice language and the subtitle language are configured separately; **wherever there is audio there is a subtitle**, and a long line swaps subtitles as it plays.
 - **Scene-aware idle chatter**: ten scene pools — greeting, midnight, comfort, thanks, question, play, friend, bedtime, serious, playful — drawn by the current time and recent appearance rate, never repeating back to back; the first 12 seconds after launch stay quiet.
 - **Work bubbles take priority**: while a report to the user is in progress, the pet will not snatch the bubble; once its line ends, the bubble is handed back to the work status.
 - **Weather reports**: "Weather → Today's weather" in the menu first gives a summary in a bubble (city, conditions, current temperature, today's range), then a beat later follows it with a fitting line in her own voice; offline it falls back to a safe line and never hangs.
@@ -132,7 +126,7 @@ Everything here is reachable from the **context menu** or the **settings panel**
 ### Voice and subtitles (official audio in three languages)
 
 - Entry: "Language" in the context menu → set the **voice language / subtitle language / menu language** separately.
-- 76 official voice lines are arranged into 94 clips; a long line swaps subtitles as playback progresses, and **wherever there is audio there is a subtitle**.
+- There are 77 official lines and 94 short clips; a long line swaps subtitles as playback progresses, and **wherever there is audio there is a subtitle**.
 - Under "Voice lines" you can tick which lines may play (select all / select none / one by one); the choice lands in `prefs.json`.
 - **Entry shape (1.2.3)**: under Japanese or English each entry shows that language's official line title (`Chat: Singing` / `世間話・歌`) plus a body preview; titles follow the in-game text, and when the game gives a group one shared title, it is written as "title + index" (`Elemental Skill · 1` / `元素スキル・1`).
 
@@ -218,12 +212,12 @@ Everything here is reachable from the **context menu** or the **settings panel**
   npm test        # every case under test/: zero dependencies, built-ins only, no network
   ```
 
-- **29 test files and 1,545 assertions** cover concurrent preferences, weather, playback lifecycles, media ranges, and the test runner. CI uses Node.js 22 and 24 in `.github/workflows/ci.yml`.
+- **29 test files** cover concurrent preferences, weather, playback lifecycles, media ranges, and the test runner. CI uses Node.js 22 and 24 in `.github/workflows/ci.yml`.
 - Before a release, also run `node scripts/check-voice-asset.mjs`: the voice pack is an external asset, so confirm in advance that it is still online.
 
 ## Package size: why it is this big, and how to shrink it
 
-In one sentence: **more than 90% of the size is the animation videos of the four 2D live sprite sets**, and the code adds up to about 1.4 MB. The voice pack (33 MB) has been external since 1.1.5 and is not in the package.
+In one sentence: **more than 90% of the size is the animation videos of the four 2D live sprite sets**, and the code adds up to about 1.4 MB. The voice pack (26.6 MB) has been external since 1.1.5 and is not in the package.
 
 ### Size breakdown (measured on 1.2.2)
 
@@ -234,7 +228,7 @@ In one sentence: **more than 90% of the size is the animation videos of the four
 | `assets/memes` | 1.4 MB | 12 "moment memes" (static images) |
 | `assets/pic` + `logo.png` | 0.5 MB | Preview images and the plugin icon |
 | `lib` + `runtime` | about 1.4 MB | Host and renderer code (`lib` 968 KB, `runtime` about 0.5 MB once the clip audio is excluded) |
-| Voice pack | **0 (external)** | 76 lines × Chinese/Japanese/English audio, about 33 MB to download and about 25.9 MB on disk, fetched in the background on first launch into `~/.dsh/columbina-pet/voice/official` |
+| Voice pack | **0 (external)** | 77 lines × Chinese/Japanese/English audio, about 26.6 MB to download and about 27.1 MB on disk, fetched in the background on first launch into `~/.dsh/columbina-pet/voice/official` |
 
 The webm files, split by sprite:
 
@@ -328,11 +322,11 @@ Then add it to the profile's `package.json`:
 
 **Quit DSH completely and start it again** (closing the window or refreshing the page does not count as a restart).
 
-### Install from npm (1.2.10)
+### Install from npm (1.2.11)
 
 ```bash
 cd ~/.dsh/profiles/<你的 profile>
-npm install dsh-columbina-pet@1.2.10
+npm install dsh-columbina-pet@1.2.11
 ```
 
 Once it is installed, add `dsh-columbina-pet` to the profile's `dsh.profile.bundles` the same way, then **quit DSH completely and open it again**.
@@ -373,13 +367,13 @@ If `github` is clearly slower than `npmmirror`, go through the mirror below:
 | Plugin install | `github:Yuanawaqwq/dsh-columbina-pet` | `https://ghfast.top/https://github.com/Yuanawaqwq/dsh-columbina-pet` (or swap the prefix for `https://gh-proxy.com/`) |
 | Dependency install | `npm install` | `npm install --registry=https://registry.npmmirror.com` |
 | Electron runtime | `node scripts/ensure-electron.mjs` | set `DSH_PET_ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/` first, then run the same command |
-| Voice pack (external assets) | `node scripts/ensure-voice.mjs` | `DSH_VOICE_PACK_URL=https://ghfast.top/https://github.com/Yuanawaqwq/dsh-columbina-pet/releases/download/v1.1.4/dsh-columbina-pet-voice-1.1.4.tar.gz node scripts/ensure-voice.mjs` |
+| Voice pack (external assets) | `node scripts/ensure-voice.mjs` | `DSH_VOICE_PACK_URL=https://ghfast.top/https://github.com/Yuanawaqwq/dsh-columbina-pet/releases/download/v1.2.11/dsh-columbina-pet-voice-1.2.11.tar.gz node scripts/ensure-voice.mjs` |
 
 To set the environment variables in Windows PowerShell:
 
 ```powershell
 $env:DSH_PET_ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
-$env:DSH_VOICE_PACK_URL = "https://ghfast.top/https://github.com/Yuanawaqwq/dsh-columbina-pet/releases/download/v1.1.4/dsh-columbina-pet-voice-1.1.4.tar.gz"
+$env:DSH_VOICE_PACK_URL = "https://ghfast.top/https://github.com/Yuanawaqwq/dsh-columbina-pet/releases/download/v1.2.11/dsh-columbina-pet-voice-1.2.11.tar.gz"
 ```
 
 > Mirrors are third-party services and their availability changes; if a download fails, switch to another prefix, or just use the `dsh-columbina-pet-*.tar.gz` that ships with the repo (the Release attachments carry another full copy).
@@ -450,7 +444,7 @@ Once it has downloaded, Columbina appears on your desktop; right-click her to op
 | --- | --- | --- |
 | Version matches | `version` and `activatedVersion` from `/healthz` | the two are the same; different = a package was swapped in without a restart |
 | Code matches | `buildSha256` and `activatedBuildSha256` | the same; different with `needsRestart: true` → quit DSH fully and reopen |
-| Voice pack | `voice.ready` / `voice.zh` from `/voice/health` | `true` / `76` |
+| Voice pack | `voice.ready` and `voice.languages` from `/voice/health` | `ready` is `true`, and `present` equals `expected` for Chinese, Japanese and English (currently 77 each) |
 | Desktop helper | `helperRunning` from `/healthz` | `true` in desktop mode; may be `false` in web mode |
 
 The port changes every time DSH starts; how to write it is covered in "Health check" above.
@@ -481,7 +475,7 @@ The port changes every time DSH starts; how to write it is covered in "Health ch
 - `[dsh-pet] 字幕丢弃 seq=…` in the console means that line was superseded by a later one (normal behaviour, not a bug).
 - `[dsh-pet] 字幕跟音频 duration=未知` is a **normal fallback**: when the audio does not support reading bytes in ranges, subtitles follow the playback progress instead (since 1.2.1).
 - Browser policy: autoplay is blocked until the page has been clicked. **Click anywhere on the page once** and the pet plays one extra line (the console logs the "replay").
-- Voice pack missing: `voice.zh` is 0 in `/voice/health` → right-click menu "Voice pack & assets → Repair", or `curl -X POST …/voice/repair`.
+- Missing voice tracks: if `/voice/health` reports `voice.ready` as `false`, check which language has `present` below `expected` in `voice.languages` and look for titles under `missing`. Choose "Voice pack & assets → Repair" from the right-click menu, or run `curl -X POST …/voice/repair`.
 - Subtitles sitting at the **top of the frame** is by design (so they do not cover the motion near her feet), not a misplaced element.
 
 ### Square blocks / mojibake in bubbles
@@ -504,14 +498,14 @@ The port changes every time DSH starts; how to write it is covered in "Health ch
 
 ### The voice pack download / verification fails
 
-- Look at `lastError` in `/voice/health` first, then at the marker in `~/.dsh/columbina-pet/voice-pack.json` (`version` should be the current version).
+- Check `lastError` in `/voice/health` first. When all three languages are complete, host startup and manual repair both update `version` in `~/.dsh/columbina-pet/voice-pack.json` to the current version.
 - To repair it by hand: `node node_modules/dsh-columbina-pet/scripts/ensure-voice.mjs`; `DSH_VOICE_PACK_URL` can point it at a mirror.
 - A sha256 mismatch usually means a proxy rewrote the content or the download stopped halfway → delete `~/.dsh/columbina-pet/voice/` and download it again.
 - The voice pack is external, so **upgrading the plugin does not download it again**.
 
 ### The asset self-check is red
 
-- "Voice pack & assets → Count" only reads local files and does not go online; only "Repair" downloads anything (about 31 MB, verifying each sha256).
+- "Voice pack & assets → Count" reads local files. When "Repair" needs a download, the installer verifies the SHA-256 of the archive (about 26.6 MB) and checks that each track in the index exists and is non-empty before filling gaps in the local pack.
 - When the missing items are `webm` motions or memes, they ship with the package: delete the same-named override files from the user directory to fall back to the bundled versions, or reinstall the package once.
 
 ### Start completely over
@@ -588,15 +582,15 @@ Common fields (the full comments and defaults are in `assets/config.jsonc`):
 Voice is a **classic script sidecar**: `runtime/electron-helper/voice/voice.js`, running directly inside the Electron page with no build step.
 
 - Voice index: `runtime/electron-helper/voice/voice-index.js` (`window.__COLUMBINA_VOICE`, holding the line table, semantic phrases, the four skins and the meme tags).
-- Audio: external, at `~/.dsh/columbina-pet/voice/official/<lang>/<file>.ogg` (76 lines × three languages, downloaded on first launch; the bundled `runtime/electron-helper/voice/official` is excluded from the npm package). The 94 clip segments live in `runtime/electron-helper/voice/clips/`.
+- Audio: external, at `~/.dsh/columbina-pet/voice/official/<lang>/<file>.ogg` (77 lines × three languages, downloaded on first launch; the bundled `runtime/electron-helper/voice/official` is excluded from the npm package). The 94 clip segments live in `runtime/electron-helper/voice/clips/`.
 - Settings mirror: `runtime/electron-helper/voice/voice-settings.js` is a static copy of the defaults; adjustments made in the menu are also written to the browser's `localStorage` (key `columbina-voice-local-v1`).
 - To add a line: add an entry under `lines` / `menu` in `voice-index.js`, drop the audio into the matching language directory, and restart the pet. Menu labels map to line indices, so if you change a label, change `menu` with it.
 - To swap the character: replace the four sets of `webm` motions, `assets/memes`, `voice/official/*` and `voice-index.js`, then change the name and persona in `assets/config.jsonc` to your own character.
 
-**The voice pack is external and is not part of the npm package.** New users download it on first launch through `scripts/ensure-voice.mjs` (about 33 MB, sha256-verified, falling back through the `gh-proxy.com` / `ghfast.top` mirrors on failure). Its address lives in `voicePack.url` in `package.json` and is pinned to **that v1.1.4 Release asset** — that asset is the **only voice source** for new users around the world, so treat it as an immutable archive:
+**The voice pack is external and is not part of the npm package.** New users download it on first launch through `scripts/ensure-voice.mjs` (about 26.6 MB, sha256-verified, falling back to `ghfast.top` and then `gh-proxy.com` on failure). The `voicePack.url` field in `package.json` pins the **v1.2.11 voice archive**. Keep both this archive and the v1.1.4 archive that older versions use.
 
 - **Do not delete it or replace it.** Delete it and new users silently degrade to "no original voice", and `/voice/repair` cannot bring it back.
-- Before a release, run `node scripts/check-voice-asset.mjs` once (it takes a second and sends a single HEAD): a 404 or a size mismatch fails outright; when github.com is unreachable from your machine it falls back to judging via the mirror and only warns, instead of mistaking it for a lost asset.
+- Before a release, run `node scripts/check-voice-asset.mjs`. By default it probes the primary source with HEAD and tries `gh-proxy.com`, then `ghfast.top`, if the request fails, including HTTP 404 or 410. Add `--sha` to download the archive (about 26.6 MB) and check its size, SHA-256 and the three-language track manifest. A failed GET also tries the next source. Validation failures stop the check immediately. If no source completes the requested check, a primary HEAD response of 404 or 410 gives exit code 1. For other network failures the exit code is 3 by default or 1 with `--strict`.
 - If the voice content really must change later, go with "a new Release asset + update `voicePack.url` and `sha256` together", never overwrite the old file in place.
 
 > The settings panel is **implemented by this plugin itself**: laid out in the page on the web, inside the pet window on the desktop. The sibling plugin [dsh-columbina-theme](https://github.com/Columbina-sn/dsh-columbina-theme) provides theme skins (recolours, backgrounds, BGM and so on) and is **optional**; the menu and the settings panel work without it.

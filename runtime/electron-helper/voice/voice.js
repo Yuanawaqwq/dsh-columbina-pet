@@ -207,6 +207,8 @@
         labels: lrow.labels ? String(lrow.labels).split(',') : ['musing'],
       };
     }
+    // 展示顺序独立于存档、抽选和试听使用的 line.index。
+    line.panelOrder = Number.isFinite(lrow.panelOrder) ? lrow.panelOrder : line.index;
     lineList.push(line);
     for (var lj = 0; lj < line.labels.length; lj++) {
       var lk = line.labels[lj];
@@ -220,6 +222,8 @@
     var value = String(text == null ? '' : text);
     return value.length > max ? value.slice(0, max) + '…' : value;
   }
+
+  var panelLineList = lineList.slice().sort(function (a, b) { return a.panelOrder - b.panelOrder; });
 
   function lineTextOf(line, lang) {
     if (!line || !line.t) return '';
@@ -1401,9 +1405,7 @@
         applyScale(nextScale);
       }
     }
-    allowedLines = Array.isArray(remote.lines) && remote.lines.length
-      ? {}
-      : null;
+    allowedLines = Array.isArray(remote.lines) ? {} : null;
     if (allowedLines !== null) {
       for (var i = 0; i < remote.lines.length; i++) {
         var idx = Number(remote.lines[i]);
@@ -2316,7 +2318,7 @@
       "输出被截断": "出力が途切れました",
       "正在申请权限": "権限を要求中",
       "模型在等你回答": "モデルがあなたの返答を待っています",
-      "语音包不完整，可以一键重下（约 33 MB）": "ボイスパックが不完全です（約 33 MB を一括ダウンロード可）",
+      "语音包不完整，可以一键重下（约 26.6 MB）": "ボイスパックが不完全です（約 26.6 MB を一括ダウンロード可）",
       /* ---- 官方形象的动作名会去掉「哥伦比娅-」前缀 ---- */
       "吃点东西": "おやつ",
       "哼歌": "鼻歌",
@@ -2445,8 +2447,14 @@
       "读取失败": "読み取り失敗",
       "检查中…": "チェック中…",
       "已检查 ": "チェック済み ",
-      "已重新下载语音包": "ボイスパックを再取得したよ",
-      "没有缺失（或修复失败，宿主日志有细节）": "欠けなし（修復失敗ならホストログ参照）",
+      "语音包已修好": "ボイスパックの修復が完了したよ",
+      "语音包已齐全": "ボイスパックは揃っているよ",
+      "中文配音": "中国語音声",
+      "日语配音": "日本語音声",
+      "英语配音": "英語音声",
+      "缺少": "不足",
+      "修复未完成，仍有语音缺失": "修復が完了していないため、不足しているボイスがあります",
+      "暂时无法检查语音包": "現在ボイスパックを確認できません",
       "请求失败：": "リクエスト失敗：",
       "已检查 {when} · 语音包 {v} 段 / 动作 {w} 段 / 表情 {m} 张": "チェック {when} · ボイス {v} 句 / モーション {w} 本 / スタンプ {m} 枚",
     },
@@ -2530,7 +2538,7 @@
       '输出被截断': 'Output truncated',
       '正在申请权限': 'Requesting permission',
       '模型在等你回答': 'Waiting for your reply',
-      '语音包不完整，可以一键重下（约 33 MB）': 'Voice pack incomplete (one-click re-download ~33 MB)',
+      '语音包不完整，可以一键重下（约 26.6 MB）': 'Voice pack incomplete (one-click re-download ~26.6 MB)',
       /* ---- 动作切片名（素材文件名，只有中文）---- */
       'Raid 1': 'Raid 1',
       'Raid 2': 'Raid 2',
@@ -2640,8 +2648,14 @@
       "读取失败": "Read failed",
       "检查中…": "Checking…",
       "已检查 ": "Checked ",
-      "已重新下载语音包": "Voice pack re-downloaded",
-      "没有缺失（或修复失败，宿主日志有细节）": "Nothing missing (or repair failed — see host log)",
+      "语音包已修好": "Voice pack repaired",
+      "语音包已齐全": "Voice pack is complete",
+      "中文配音": "Chinese",
+      "日语配音": "Japanese",
+      "英语配音": "English",
+      "缺少": "Missing",
+      "修复未完成，仍有语音缺失": "Repair incomplete. Some audio is still missing.",
+      "暂时无法检查语音包": "Unable to check the voice pack right now",
       "请求失败：": "Request failed: ",
       "已检查 {when} · 语音包 {v} 段 / 动作 {w} 段 / 表情 {m} 张": "Checked {when} · {v} voice lines / {w} motion clips / {m} stickers",
     
@@ -2715,6 +2729,7 @@
     '关于「公鸡」': '「雄鶏」について',
     '关于桑多涅·发条': 'サンドローネについて・ゼンマイ',
     '关于桑多涅·发条其二': 'サンドローネについて・ゼンマイ その二',
+    '关于桑多涅·发条其三': 'サンドローネについて・ゼンマイ その三',
     '关于「富人」': '「富者」について',
     '关于罗莎琳': 'ロザリンについて',
     '关于「公子」': '「公子」について',
@@ -2793,6 +2808,7 @@
     '关于「公鸡」': 'About The Rooster',
     '关于桑多涅·发条': 'About Sandrone: Clockwork Nature',
     '关于桑多涅·发条其二': 'About Sandrone: Clockwork Nature II',
+    '关于桑多涅·发条其三': 'About Sandrone: Clockwork Nature III',
     '关于「富人」': 'About Regrator',
     '关于罗莎琳': 'About Rosalyne',
     '关于「公子」': 'About Childe',
@@ -3337,8 +3353,8 @@
     var query = lineFilter.trim().toLowerCase();
     var lang = panelLangNow();
     var groups = new Map();
-    for (var i = 0; i < lineList.length; i++) {
-      var line = lineList[i];
+    for (var i = 0; i < panelLineList.length; i++) {
+      var line = panelLineList[i];
       var title = line.label || lineTextOf(line, subLang);
       var translated = trText(title, lang);
       var text = lineTextOf(line, subLang);
@@ -3515,15 +3531,34 @@
     var voice = assetsInfo.voice || {};
     var webm = assetsInfo.webm || {};
     var memes = assetsInfo.memes || {};
+    var voiceSummary = voice.error
+      ? panelTr('暂时无法检查语音包')
+      : (voice.ready ? panelTr('已就绪') : panelTr('缺失')) +
+        ' · ' + (voice.files || 0) + ' 段 · ' + assetsMb(voice.bytes);
     var rows = [
       '<div class="cv-row"><span class="cv-lab">' + panelTr('语音包') + '</span>' +
-        '<span class="cv-val" style="flex:1;text-align:left">' + (voice.ready ? panelTr('已就绪') : panelTr('缺失')) +
-        ' · ' + (voice.files || 0) + ' 段 · ' + assetsMb(voice.bytes) + '</span></div>',
+        '<span class="cv-val" style="flex:1;text-align:left">' + cvEscape(voiceSummary) + '</span></div>'
+    ];
+    if (voice.languages) {
+      [['zh', '中文配音'], ['ja', '日语配音'], ['en', '英语配音']].forEach(function (entry) {
+        var group = voice.languages[entry[0]];
+        if (!group) return;
+        var summary = group.present + '/' + group.expected;
+        var titles = group.missing.map(panelTr);
+        if (titles.length) {
+          summary += ' · ' + panelTr('缺少') + ' ' + titles.join(', ');
+          if (group.expected - group.present > titles.length) summary += '…';
+        }
+        rows.push('<div class="cv-row"><span class="cv-lab">' + panelTr(entry[1]) + '</span>' +
+          '<span class="cv-val" style="flex:1;text-align:left">' + cvEscape(summary) + '</span></div>');
+      });
+    }
+    rows.push(
       '<div class="cv-row"><span class="cv-lab">' + panelTr('动作切片') + '</span>' +
         '<span class="cv-val" style="flex:1;text-align:left">' + (webm.count || 0) + ' 段 · ' + assetsMb(webm.bytes) + '</span></div>',
       '<div class="cv-row"><span class="cv-lab">' + panelTr('表情包') + '</span>' +
         '<span class="cv-val" style="flex:1;text-align:left">' + (memes.count || 0) + ' 张 · ' + assetsMb(memes.bytes) + '</span></div>'
-    ];
+    );
     return rows.join('');
   }
 
@@ -3558,7 +3593,8 @@
     var url = API_BASE + (repair ? 'voice/repair' : 'voice/health');
     var init = repair ? { method: 'POST', cache: 'no-store' } : { cache: 'no-store' };
     console.log('[columbina-voice] 素材自检 ->', url);
-    fetch(url, init).then(function (r) {
+    return fetch(url, init).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     }).then(function (data) {
       assetsInfo = data || null;
@@ -3567,10 +3603,16 @@
       var w = (assetsInfo && assetsInfo.webm) || {};
       var m = (assetsInfo && assetsInfo.memes) || {};
       var stamp = new Date().toLocaleTimeString('zh-CN', { hour12: false });
-      if (repair) {
-        if (data && data.repaired) clearFailedOfficialFiles();
-        assetsNote = panelTr(data && data.repaired ? '已重新下载语音包' : '没有缺失（或修复失败，宿主日志有细节）') + ' · ' + stamp;
-        sayQuiet(data && data.repaired ? '语音包修好了' : '都齐着呢，不用修');
+      if (v.error || typeof v.ready !== 'boolean') {
+        assetsNote = panelTr('暂时无法检查语音包');
+        sayQuiet(assetsNote);
+      } else if (repair) {
+        if (v.ready) clearFailedOfficialFiles();
+        var result = v.ready
+          ? (data.repaired ? '语音包已修好' : '语音包已齐全')
+          : '修复未完成，仍有语音缺失';
+        assetsNote = panelTr(result) + ' · ' + stamp;
+        sayQuiet(panelTr(result));
       } else {
         assetsNote = panelFmtArgs('已检查 {when} · 语音包 {v} 段 / 动作 {w} 段 / 表情 {m} 张', {
           when: stamp, v: v.files || 0, w: w.count || 0, m: m.count || 0,
@@ -3583,7 +3625,7 @@
       assetsBusy = '';
       assetsNote = panelTr('请求失败：') + (err && err.message ? err.message : String(err));
       console.log('[columbina-voice] 素材自检失败', err);
-      sayQuiet('素材自检没连上宿主');
+      sayQuiet(panelTr('暂时无法检查语音包'));
       refreshAssets();
     });
   }

@@ -275,6 +275,16 @@ check('卡片把保存恢复草稿的回调传给面板',
   busy = { baseRev: 8 };
   oldButton.props.onClick();
   check('页脚按钮只提交渲染时那条重试记录', retries[0] === earlier);
+
+  props.index.lines.push({ label: '关于桑多涅·发条其三', t: { zh: '第三段台词。' }, panelOrder: 0.5 });
+  props.prefs.panelLang = 'zh';
+  props.prefs.lines = [1];
+  const ordered = render();
+  const orderedPreviews = ordered.filter((n) => n.type === 'button' && n.props.children === '试听');
+  const boxes = ordered.filter((n) => n.type === 'input' && n.props.type === 'checkbox');
+  orderedPreviews.forEach((n) => n.props.onClick());
+  check('网页面板按展示顺序排第三句，试听和勾选都认原索引',
+    presses.slice(-3).join(',') === '0,2,1' && boxes.map((n) => n.props.checked).join(',') === 'false,false,true');
 }
 
 require('./_done.cjs')(pass, fail);

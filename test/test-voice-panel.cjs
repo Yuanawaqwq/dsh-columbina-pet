@@ -178,6 +178,11 @@ Object.assign(win, {
       tab: '角色语音',
       t: { zh: '很久以前的夜空。', en: 'Under the moonlight.' },
       f: { zh: 'zh/17.ogg' },
+    }, {
+      label: '关于桑多涅·发条其三',
+      tab: '角色语音',
+      t: { zh: '第三段台词。' },
+      panelOrder: 0.5,
     }],
     scenes: {},
   },
@@ -301,6 +306,18 @@ checks.push(['日文面板台词列表显示日文标题（官方内文本「世
 checks.push(['日文面板台词列表不再出现中文标题', jaLines.indexOf('闲聊·歌') < 0]);
 api.setLang('panel', 'zh');
 
+const previewOrder = (html) => Array.from(html.matchAll(/data-act="line-preview" data-idx="(\d+)"/g), (match) => match[1]);
+const checkedLines = (html) => Array.from(html.matchAll(/data-act="line" data-idx="(\d+)" checked/g), (match) => match[1]);
+checks.push(['桌面面板依照展示顺序排列，保留试听的原索引', previewOrder(panelHtml('lines')).join(',') === '0,2,1']);
+const settingsScript = created.find((el) => el.tagName === 'SCRIPT' && el.src?.startsWith('./voice/voice-settings.js?'));
+function syncedSelection(lines) {
+  win.__COLUMBINA_VOICE_SETTINGS = { lines, intervalSec: 120 };
+  settingsScript.onload();
+  return checkedLines(panelHtml('lines')).join(',');
+}
+checks.push(['桌面宿主同步区分全不选、明确白名单和全选',
+  syncedSelection([]) === '' && syncedSelection([1]) === '1' && syncedSelection(null) === '0,2,1']);
+
 async function checkLineSearch() {
   const search = doc.getElementById('cv-line-search');
   const rows = doc.getElementById('cv-line-results');
@@ -372,8 +389,8 @@ async function checkLineSearch() {
   checks.push(['无结果后可清除并回到全部台词',
     rows._html.includes('No matching lines') && bulk.hidden]);
   panelEl.fire('click', { target: fakeButton('line-clear') });
-  checks.push(['清除恢复两条台词和全选入口，并聚焦搜索',
-    rows._html.includes('data-idx="0"') && rows._html.includes('data-idx="1"') && !bulk.hidden && search.focused]);
+  checks.push(['清除恢复台词的展示顺序和全选入口，并聚焦搜索',
+    previewOrder(rows._html).join(',') === '0,2,1' && !bulk.hidden && search.focused]);
 
   const beforeHide = rows.htmlWrites;
   const audioBeforeHide = audioSources.length;

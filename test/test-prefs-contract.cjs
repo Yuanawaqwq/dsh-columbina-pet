@@ -131,23 +131,34 @@ deadline.arm(20000, 'prefs-contract 用例（有 Promise 没结算）');
 		// ---------- 2. 保存：成功 / 失败 / 迟到 / 版本 ----------
 		const asLegacy = (mod) => { mod.webPrefsShared.negotiated = 'legacy'; mod.webPrefsShared.v2Known = true; mod.webPrefsShared.v2 = false; return mod; };
 
-		const failMod = asLegacy(makeMod(reply({ ok: false, error: 'EACCES' })));
-		check('写盘失败回 null', (await failMod.webSavePrefs({ enabled: false }, 1)) === null);
+		const failMod = asLegacy(makeMod(reply({ ok: false, error: 'EACCES', prefs: { enabled: true } })));
+		check('写盘失败即使带回偏好也返回 null', (await failMod.webSavePrefs({ enabled: false }, 1)) === null);
 		const staleMod = asLegacy(makeMod(reply({ ok: false, stale: true, rev: 6, error: 'stale prefs seq' })));
 		const staleRes = await staleMod.webSavePrefs({ enabled: false }, 1);
-		check('被宿主判迟到时回 {stale:true}', staleRes && staleRes.stale === true, JSON.stringify(staleRes));
-		check('迟到回包里的版本要交给调用方', !!staleRes && staleRes.rev === 6, JSON.stringify(staleRes));
+		check('被宿主判迟到时把标记和版本交给调用方', staleRes?.stale === true && staleRes.rev === 6, JSON.stringify(staleRes));
 		/* 迟到回包的小数版本同样不算版本证明（6.2sol 第三十批复核 1） */
 		const staleBadRev = await asLegacy(makeMod(reply({ ok: false, stale: true, rev: 1.5 }))).webSavePrefs({ enabled: false }, 1);
 		check('迟到回包的小数版本不算版本', !!staleBadRev && staleBadRev.rev === null, JSON.stringify(staleBadRev));
 		const okMod = asLegacy(makeMod(reply({ ok: true, prefs: { enabled: false }, rev: 4 })));
 		const saved = await okMod.webSavePrefs({ enabled: false }, 1);
-		check('确认成功带回宿主偏好', !!saved && !!saved.prefs && saved.prefs.enabled === false, JSON.stringify(saved));
-		/* 严格模式下小数版本不能算确认成功（6.2sol 第三十批复核 1） */
-		const strictBad = asLegacy(makeMod(reply({ ok: true, prefs: { enabled: false }, rev: 1.5 })));
-		strictBad.webPrefsShared.strict = true;
-		const strictBadRes = await strictBad.webSavePrefs({ enabled: false }, 1, 0, true);
-		check('严格模式下小数版本的确认按未知处理', !!strictBadRes && strictBadRes.unknown === true, JSON.stringify(strictBadRes));
+		check('确认成功带回宿主偏好与版本', saved?.prefs?.enabled === false && saved.rev === 4, JSON.stringify(saved));
+		const savedPrefs = { enabled: true };
+		// 发送时明确要求版本证明，即使共享协商状态后来退回旧协议。
+		for (const [name, payload, rev, hasPrefs] of [
+			['缺版本', { prefs: savedPrefs }, null, true],
+			['只回版本', { rev: 2 }, 2, false],
+			['数组偏好', { prefs: [], rev: 1 }, 1, false],
+			['负版本号', { prefs: savedPrefs, rev: -1 }, null, true],
+			['非整数版本号', { prefs: savedPrefs, rev: 1.5 }, null, true],
+		]) {
+			const pinned = asLegacy(makeMod(reply({ ok: true, ...payload })));
+			const result = await pinned.webSavePrefs({ voiceLang: 'ja' }, 1, 0, true);
+			check('严格保存回包按未知处理：' + name, result?.unknown === true &&
+				result.rev === rev && Boolean(result.prefs) === hasPrefs, JSON.stringify(result));
+		}
+		const legacyAck = asLegacy(makeMod(reply({ ok: true, prefs: savedPrefs })));
+		const ack = await legacyAck.webSavePrefs({ voiceLang: 'ja' }, 1, 0, false);
+		check('旧宿主缺版本仍按成功接队', ack?.prefs?.enabled === true && !ack.unknown && ack.rev === null, JSON.stringify(ack));
 		let bodySent = '';
 		const bodyMod = asLegacy(makeMod(async (u, init) => { bodySent = init.body; return { ok: true, json: async () => ({ ok: true, prefs: {}, rev: 1 }) }; }));
 		bodyMod.webPrefsShared.rev = 2;
@@ -155,6 +166,8 @@ deadline.arm(20000, 'prefs-contract 用例（有 Promise 没结算）');
 		check('保存请求带上代次 / 序号 / 基线版本 / 契约号',
 			/"__prefsContract":2/.test(bodySent) && /"__prefsSeq":9/.test(bodySent) && /"__prefsBaseRev":2/.test(bodySent) && /"__prefsEpoch":"p/.test(bodySent),
 			bodySent);
+		await bodyMod.webSavePrefs({ enabled: false }, 10, 7);
+		check('显式指定的基准版本优先于共享版本', JSON.parse(bodySent).__prefsBaseRev === 7, bodySent);
 
 		// ---------- 3. 截止：旧宿主不设、严格宿主连响应体一起包 ----------
 		const oldTimers = [];

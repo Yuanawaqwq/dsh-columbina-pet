@@ -803,34 +803,6 @@ async function withWarmup(fn) {
 		check('写盘失败后切模式仍保持关', F.prefsR.current.enabled === false, String(F.prefsR.current.enabled));
 		F.clock.advance(20000);
 		check('写盘失败后切模式不会重新开口', F.st.warm === 0, `warm=${F.st.warm}`);
-		/* 宿主回包本身的失败契约：HTTP 200 + { ok:false } 必须归一成 null（同批 P2-1） */
-		const webNormalizePrefsStub = (raw) => ({ enabled: true, intervalSec: 90, lines: null, menuLang: 'zh', panelLang: '', voiceLang: 'zh', subLang: 'zh', scale: 1, skin: 'official', ...(raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) });
-		const saveStart = client.indexOf('const webSavePrefs = async (patch, seq, baseRev, contractAtSend) => {');
-		const saveEnd = client.indexOf('/** 素材自检', saveStart);
-		check('能切出 webSavePrefs', saveStart > 0 && saveEnd > saveStart, `${saveStart}/${saveEnd}`);
-		const saveSrc = client.slice(saveStart, client.lastIndexOf('};', saveEnd) + 2);
-		const makeSaveShared = () => ({ strict: false, rev: 0 });
-		/* webSavePrefs 切片从函数本身开始，版本证明要从外面递进去（6.2sol 第三十批复核 1）。 */
-		const webRevProofArg = (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
-		const runSave = (reply) => new Function('fetch', 'WEB_VOICE_API', 'window', 'webPrefsEpoch', 'webPrefsShared', 'webNormalizePrefs', 'webRevProof', saveSrc + '\nreturn webSavePrefs;')(
-			async () => ({ ok: true, json: async () => reply }), '/api',
-			{ setTimeout: () => 0, clearTimeout: () => {} }, 'test-epoch', makeSaveShared(), webNormalizePrefsStub, webRevProofArg)({ enabled: false }, 1, false);
-		const savedBad = await runSave({ ok: false, error: 'EACCES' });
-		check('宿主写盘失败回 {ok:false} 时算保存失败', savedBad === null, String(savedBad));
-		const savedOk = await runSave({ ok: true, prefs: { enabled: false }, rev: 3 });
-		check('宿主确认成功才带回偏好', !!savedOk && !!savedOk.prefs && savedOk.prefs.enabled === false, JSON.stringify(savedOk));
-		const savedMixed = await runSave({ ok: false, prefs: { enabled: true } });
-		check('{ok:false} 即使带了 prefs 也按失败算', savedMixed === null, JSON.stringify(savedMixed));
-		const savedStale = await runSave({ ok: false, stale: true, rev: 4, error: 'stale prefs seq' });
-		check('被宿主判迟到时回 {stale:true}', !!savedStale && savedStale.stale === true, JSON.stringify(savedStale));
-		/* 基准版本由调用方钉住、随请求体发出（同批复核 P2-2） */
-		let sentBody = null;
-		const savedBase = await new Function('fetch', 'WEB_VOICE_API', 'window', 'webPrefsEpoch', 'webPrefsShared', 'webNormalizePrefs', 'webRevProof', saveSrc + '\nreturn webSavePrefs;')(
-			async (url, init) => { sentBody = init && init.body ? JSON.parse(init.body) : null; return { ok: true, json: async () => ({ ok: true, prefs: { enabled: false }, rev: 5 }) }; }, '/api',
-			{ setTimeout: () => 0, clearTimeout: () => {} }, 'test-epoch', makeSaveShared(), webNormalizePrefsStub, webRevProofArg)({ enabled: false }, 1, 7);
-		check('基准版本随请求体发出', !!sentBody && sentBody.__prefsBaseRev === 7, String(sentBody && sentBody.__prefsBaseRev));
-		check('成功回包带回版本与快照', !!savedBase && savedBase.rev === 5 && savedBase.prefs.enabled === false, JSON.stringify(savedBase));
-
 		// 2.5.10 关 A → 开 B → 关 C：首笔同值确认不许删掉末笔（6.2sol 第十六批 P2-2）
 		const T = makeLoadHost();
 		T.write({ enabled: false });
@@ -1589,48 +1561,6 @@ async function withWarmup(fn) {
 		check('保存成功后解除暂停', sharedMissing.autoPaused === false, String(sharedMissing.autoPaused));
 		MS.clock.advance(12000);
 		check('暂停解除后排程恢复，热身开口', MS.st.warm === 1, `warm=${MS.st.warm}`);
-
-		// 2.5.36 保存回包契约：v2 缺版本、只回版本都按未知处理（6.2sol 第二十三批复核 P2-2 / P2-6）
-		const apiStart = client.indexOf('const webSavePrefs = async (patch, seq, baseRev, contractAtSend) => {');
-		check('能切出 webSavePrefs', apiStart > 0, apiStart);
-		const apiEnd = client.indexOf('\n};\n', client.indexOf('if (timer) window.clearTimeout(timer);', apiStart)) + '\n};\n'.length;
-		const apiSrc = client.slice(apiStart, apiEnd);
-		const makeSaveApi = (shared0) => {
-			const bodies = [];
-			const fetchStub = async () => ({ ok: true, json: async () => bodies.shift() });
-			const fn = new Function('fetch', 'WEB_VOICE_API', 'WEB_PREFS_SAVE_TIMEOUT_MS', 'window', 'webPrefsEpoch', 'webPrefsShared', 'console', 'webNormalizePrefs', 'webRevProof',
-				apiSrc + '\nreturn webSavePrefs;')(fetchStub, '', 8000,
-				{ setTimeout: () => 0, clearTimeout: () => {} }, 'test-epoch', shared0, { log() {} }, webNormalizePrefsStub, webRevProofArg);
-			return { bodies, call: fn };
-		};
-		const apiV2 = makeSaveApi({ strict: true, rev: 1, lastSavedRev: 1, lastSaved: { enabled: true } });
-		apiV2.bodies.push({ ok: true, prefs: { enabled: true } });
-		const rNoRev = await apiV2.call({ voiceLang: 'ja' }, 1, 0, true);
-		check('v2 缺版本的成功回包按未知处理', !!rNoRev && rNoRev.unknown === true && rNoRev.rev === null, JSON.stringify(rNoRev));
-		apiV2.bodies.push({ ok: true, rev: 2 });
-		const rRevOnly = await apiV2.call({ voiceLang: 'ja' }, 2, 1, true);
-		check('只回版本的回包保留版本信号', !!rRevOnly && rRevOnly.unknown === true && rRevOnly.rev === 2, JSON.stringify(rRevOnly));
-		const apiOld = makeSaveApi({ strict: false, rev: 0, lastSavedRev: 0 });
-		apiOld.bodies.push({ ok: true, prefs: { enabled: true } });
-		const rOld = await apiOld.call({ voiceLang: 'ja' }, 1, 0, false);
-		check('旧宿主缺版本仍按成功接队', !!rOld && !rOld.unknown && !!rOld.prefs && rOld.rev === null, JSON.stringify(rOld));
-		apiV2.bodies.push({ ok: true, prefs: [], rev: 1 });
-		const rArr = await apiV2.call({ voiceLang: 'ja' }, 3, 1, true);
-		check('数组偏好不能确认保存', !!rArr && rArr.unknown === true && rArr.rev === 1 && !rArr.prefs, JSON.stringify(rArr));
-		apiV2.bodies.push({ ok: true, prefs: { enabled: true }, rev: -1 });
-		const rNeg = await apiV2.call({ voiceLang: 'ja' }, 4, 1, true);
-		check('负版本号不能确认保存', !!rNeg && rNeg.unknown === true && rNeg.rev === null, JSON.stringify(rNeg));
-		apiV2.bodies.push({ ok: true, prefs: { enabled: true }, rev: 1.5 });
-		const rFrac = await apiV2.call({ voiceLang: 'ja' }, 5, 1, true);
-		check('非整数版本号不能确认保存', !!rFrac && rFrac.unknown === true && rFrac.rev === null, JSON.stringify(rFrac));
-		/* 契约在发送时钉住：发出时是 v2，途中共享 strict 被读失败降级，也要按 v2 要求版本证明。 */
-		const apiPinned = makeSaveApi({ strict: false, rev: 0, lastSavedRev: 0 });
-		apiPinned.bodies.push({ ok: true, prefs: { enabled: true } });
-		const rPinned = await apiPinned.call({ voiceLang: 'ja' }, 1, 0, true);
-		check('发送时是 v2，途中降级也要版本证明', !!rPinned && rPinned.unknown === true && rPinned.rev === null, JSON.stringify(rPinned));
-		apiPinned.bodies.push({ ok: true, prefs: { enabled: true } });
-		const rPinnedOld = await apiPinned.call({ voiceLang: 'ja' }, 2, 0, false);
-		check('发送时是非严格，回包按旧宿主接队', !!rPinnedOld && !rPinnedOld.unknown && !!rPinnedOld.prefs, JSON.stringify(rPinnedOld));
 
 		// 2.5.37 v2 缺版本的第一笔不替后笔推进基准：后笔不能借别页的版本覆盖它（同批复核 P2-2）
 		const sharedBorrow = makeSharedPrefs();
