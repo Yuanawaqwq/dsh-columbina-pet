@@ -42,7 +42,7 @@ class PetSprite {
     // 但身体永不越界（漫游/拖拽都不会弄丢宠物）。与浏览器 overlay 的 sideAllow 同一套语义。
     this.sideAllow = (S.HIT_BOX.x0 / 640) * this.size;
     window.__dshPetDebug.sideAllow = this.sideAllow;
-    // 窗口四周外扩：左右下 = WINDOW_MARGIN_RATIO×宠物尺寸（既有取值，不动）；
+    // 窗口四周外扩：左右 = WINDOW_MARGIN_RATIO×宠物尺寸。
     // **上边距按气泡最大高度算**——气泡锚字号、窗口余量锚宠物，两者本就会脱钩：宠物变小
     // （或关掉 followPet 把字号固定）时半只宠物的余量装不下气泡，气泡顶端会被窗口上边缘切掉。
     // 余量是透明且点击穿透的，加高没有副作用（与菜单贴边那类"屏幕裁切"问题是两回事）。
@@ -77,6 +77,7 @@ class PetSprite {
     this.front = 0; // 0 = A, 1 = B
     this.pending = null;
     this.gen = 0;
+    this.dwell = null;
     this.anim = this.animations.idle[0] ?? '';
     this.once = true;
     // 播放回执（issue #122 第 3 项）：当前正在播的**第三方点播**编号（null = 自播动画，不上报）。
@@ -224,6 +225,8 @@ class PetSprite {
     const ac = new AbortController();
     this.ac = ac;
     // 级联菜单新增面板、聊天输入增长都可能在鼠标停住时发生，不能只等下一次 mousemove。
+    this.bubbleResize = new ResizeObserver(() => this.placeBubble());
+    this.bubbleResize.observe(this.bubble);
     this.inputRegionResize = new ResizeObserver(() => this.syncInputRegions());
     this.settingsPanelOpen = false;
     this.inputRegionElements = new Set();
@@ -297,7 +300,11 @@ class PetSprite {
 
   dispose() {
     this.ac.abort();
+    this.pending?.clear();
+    this.pending = null;
+    this.stopDwell();
     this.inputRegionMutation.disconnect();
+    this.bubbleResize.disconnect();
     this.inputRegionResize.disconnect();
     this.inputRegionElements.clear();
     if (this.bubbleTimer !== null) window.clearTimeout(this.bubbleTimer);
@@ -375,6 +382,26 @@ class PetSprite {
   sendBounds(px, py) {
     this.pos = { x: Math.round(px), y: Math.round(py) };
     window.__dshPetDebug.dragPos = { x: this.pos.x, y: this.pos.y };
+    // 面板可在当前显示器工作区内移动。只换窗口余量，宠物屏幕坐标和碰撞位置保持不变。
+    if (this.settingsPanelOpen || this.panelMargin) {
+      if (this.margin !== this.panelMargin) this.restMargin = this.margin; // 面板内调大小会重建余量
+      const area = this.settingsPanelOpen && S.resolveRect(WORK_AREAS, this.pos.x + this.halfW, this.pos.y + this.halfH);
+      this.panelMargin = area && {
+        l: this.pos.x - area.x, t: this.pos.y - area.y,
+        r: area.x + area.width - this.pos.x - this.size,
+        b: area.y + area.height - this.pos.y - this.winH,
+      };
+      this.margin = this.panelMargin || this.restMargin;
+      this.el.style.left = this.margin.l + 'px';
+      this.el.style.top = this.margin.t + 'px';
+      window.__dshPetDebug.winMargin = this.margin;
+    }
+    // 固定大字号配小宠物时，下方也给贴顶气泡留空间，窗口总高仍受工作区限制。
+    if (!this.settingsPanelOpen && this.margin.t > this.margin.b) {
+      const area = S.resolveRect(WORK_AREAS, this.pos.x + this.halfW, this.pos.y + this.halfH);
+      if (area) this.margin.b = Math.max(this.margin.b, Math.min(this.margin.t, area.height - this.winH - this.margin.t));
+    }
+    if (this.bubbleSize) this.placeBubble(this.bubbleSize);
     if (window.petBridge) {
       // 完整状态一次捎带：size/bottomPad 让静止宠物从首帧起就登记进碰撞站场
       // （此前只有 report-flight 带尺寸，从没飞过的宠物 size=0 被碰撞检测直接跳过）；
@@ -500,19 +527,17 @@ class PetSprite {
         this.pendingSquash = false;
         this.startSquash(this.front === 0 ? this.videoA : this.videoB);
       }
-      // 这次点播的目标**本来就在播**（没换源，但确实在播）→ 如实回 playing，
-      // 否则调用方只能干等到 timeout（host 对终态幂等，重复上报无害）
-      if (playbackId) {
-        this.playback = playbackId;
-        this.reportPlayback(playbackId, 'playing');
-      }
+      // 目标还在加载。同一动作沿用这次加载，回执归最后一次点播。
+      if (playbackId) pending.playbackId = playbackId;
       return;
     }
-    const gen = ++this.gen;
-    this.pending = { anim: next, once: nextOnce, gen };
-    const target = this.front === 0 ? this.videoB : this.videoA;
-    const el = target;
+    const el = this.front === 0 ? this.videoB : this.videoA;
     if (!el) return;
+    pending?.clear();
+    if (pending?.playbackId) this.reportPlayback(pending.playbackId, 'cancelled', 'superseded');
+    this.stopDwell();
+    const job = { anim: next, once: nextOnce, playbackId, gen: ++this.gen, frontEnded: pending?.frontEnded };
+    this.pending = job;
     // 素材地址两条路（POST /anim 的 url 参数）：url 形态直接用第三方给的**完整地址**——宿主已把
     // scheme 卡在 http/https，这里**不经 bridge、也不拼 BASE**（地址本身就与本页 origin 无关）；
     // name 形态照旧按「素材根 + 名字」拼（名字即文件名）。
@@ -530,31 +555,25 @@ class PetSprite {
     el.muted = true;
     el.autoplay = true;
     el.playsInline = true;
-    el.onended = nextOnce ? () => this.handleEnded() : null;
-    // 加载兜底（与浏览器 web 端 fetch+blob 的 10s 超时同义）：素材加载失败或卡住时必须释放
-    // pending，否则它永久挂起——之后相同目标会被防重分支吞掉、不同目标靠 gen 覆盖，
-    // 表现就是"点了没反应"（#62 报告的就是 web 端同一类问题，桌面端此前完全没有兜底）。
     const loadGuard = (why) => {
-      if (!this.pending || this.pending.gen !== gen) return;
+      if (this.pending !== job) return;
+      job.clear();
       this.pending = null;
       console.warn('[dsh-pet] 素材加载失败 pet=' + this.pet.id + ' anim=' + next + '：' + why + '（已释放本次切换）');
-      // 播放回执：这一段点播没能播起来 → 如实回 failed（而不是让调用方干等到 timeout）
-      if (playbackId) {
-        if (this.playback === playbackId) this.playback = null;
-        this.reportPlayback(playbackId, 'failed', why === 'video error' ? 'decode-error' : 'asset-load');
-      }
+      if (job.playbackId) this.reportPlayback(job.playbackId, 'failed', why === 'video error' ? 'decode-error' : 'asset-load');
+      if (job.frontEnded && !this.dragState.active) this.playIdle();
     };
     const loadTimer = window.setTimeout(() => loadGuard('10s 超时'), 10000);
-    el.onerror = () => {
+    job.clear = () => {
       window.clearTimeout(loadTimer);
-      loadGuard('video error');
-    };
-    el.load();
-    const onReady = () => {
       el.removeEventListener('loadeddata', onReady);
-      window.clearTimeout(loadTimer);
       el.onerror = null;
-      if (this.pending && this.pending.gen !== gen) return;
+    };
+    const onReady = () => {
+      if (this.pending !== job) return;
+      job.clear();
+      const { playbackId } = job;
+      el.onended = nextOnce ? () => this.handleEnded() : null;
       const old = this.front === 0 ? this.videoA : this.videoB;
       el.classList.add('is-front');
       if (old && old !== el) {
@@ -588,9 +607,13 @@ class PetSprite {
         this.pendingSquash = false;
         this.startSquash(el);
       }
+      // 移动由位移进度驱动。其余单次动作从新缓冲就绪开始计时，加载耗时不算停留。
       if (this.pendingMove) this.startMoveDrive(el);
+      else if (nextOnce) this.armDwell(el);
     };
+    el.onerror = () => loadGuard('video error');
     el.addEventListener('loadeddata', onReady);
+    el.load();
     if (el.readyState >= 2) onReady();
   }
 
@@ -598,7 +621,26 @@ class PetSprite {
     this.anim = name;
     this.once = true;
     this.switchTo(name, true, playbackId, url);
+  }
 
+  // 到点只解除循环，真正播完才由 handleEnded 发回执、换下一段。
+  armDwell(el) {
+    const ms = window.__columbinaVoice?.animInterval?.();
+    if (!(ms > 0)) return;
+    const dwell = { el };
+    this.dwell = dwell;
+    try { el.loop = true; } catch { /* 不支持原生循环时由 ended 重播 */ }
+    dwell.timer = window.setTimeout(() => {
+      if (this.dwell === dwell) this.stopDwell();
+    }, ms);
+  }
+
+  stopDwell() {
+    const dwell = this.dwell;
+    if (!dwell) return;
+    this.dwell = null;
+    window.clearTimeout(dwell.timer);
+    try { dwell.el.loop = false; } catch { /* ignore */ }
   }
 
   // 直接播一个**外部地址**（POST /anim 的 url 参数，issue #122 第 1 条）。
@@ -711,21 +753,31 @@ class PetSprite {
   }
 
   handleEnded() {
-    // 播放回执：前台视频真的播完了 → 如实回 ended。放在拖拽守卫**之前**：
-    // "播完了"是既成事实，拖拽守卫管的是动画链怎么推进，不该影响回执的准确性。
+    // 原生循环意外中断时，同一动作还在播放，不能提前给点播发终态。
+    if (this.dwell && !this.dragState.active && !this.frozen) {
+      const dwell = this.dwell;
+      try {
+        dwell.el.currentTime = 0;
+        dwell.el.play().catch(() => {
+          if (this.dwell !== dwell) return;
+          this.stopDwell();
+          this.handleEnded();
+        });
+        return;
+      } catch { this.stopDwell(); }
+    }
+    // 拖拽或冻结只阻止后续动作，不影响已经播完的回执。
     if (this.playback) {
       const done = this.playback;
-      this.playback = null; // 先清再上报：后续链式换源不该把它当成"被打断"
+      this.playback = null;
       this.reportPlayback(done, 'ended');
     }
-    if (this.dragState.active) return;
-    // 占用锁（issue #122 第 4 项）：冻结期间**动画链一律不推进**——事件动画播完就停在最后一帧。
-    // 与浏览器 src/client/pet.ts 的 handleEnded 同一处判断、同一原因：下面四条路都会换源播放，
-    // 而它们读的是**当前工作状态**（this.workState），跟 workTick 无关，所以 onWorkTick 那道门禁
-    // 拦不住它们——③ 事件动画（余额/碎碎念/**说话**）播完恢复档位最容易被撞上：持锁者每投一次
-    // 带 anim 的气泡（默认就是 true），说话动画播完就把工作状态动画点回来，冻结形同虚设。
-    // 播放回执已经在上面上报，不受这一行影响。
-    if (this.frozen) return;
+    if (this.dragState.active || this.frozen) return;
+    // 已有新动作接手。只有它加载失败时，才需要为旧片尾补一次自动切换。
+    if (this.pending) {
+      this.pending.frontEnded = true;
+      return;
+    }
     const { animations } = { animations: this.animations };
     // 事件动画播完：回 idle（与 drag/clicks 同分支，不进随机链）；气泡由定时器自动消失，与动画解耦
     const isEvent = S.isEventAnim(animations.events, this.anim);
@@ -1482,7 +1534,7 @@ class PetSprite {
     const rects = [];
     // 控件矩形 = 主进程允许接收点击的区域（矩形外的余量区继续穿透）。
     // .pet-bubble.is-clickable 是余额气泡的展开态：它悬在宠物头顶的余量区，不登记就点不到。
-    const controls = [...document.querySelectorAll('.dsh-pet-menu-column, .dsh-pet-chat, .pet-bubble.is-clickable, #columbina-voice-panel .cv-card')];
+    const controls = [...document.querySelectorAll('.dsh-pet-menu-column, .dsh-pet-chat, .pet-bubble.is-clickable, #columbina-voice-panel .cv-card, #columbina-usage')];
     for (const el of this.inputRegionElements) {
       if (!controls.includes(el)) {
         this.inputRegionResize.unobserve(el);
@@ -1499,7 +1551,7 @@ class PetSprite {
         rects.push({ x: toScreen(r.x), y: toScreen(r.y), width: toScreen(r.width), height: toScreen(r.height) });
       }
     }
-    const input = { dragging: this.dragState.active, rects };
+    const input = { dragging: this.dragState.active || !!this.panelDragging, rects };
     const key = JSON.stringify(input);
     if (key === this._inputRegions) return;
     this._inputRegions = key;
@@ -1952,6 +2004,42 @@ class PetSprite {
     }
   }
 
+  // 用透明窗口与当前显示器工作区的交集。offset 尺寸不含上次的 transform，
+  // 拖出再回来、设置面板收起或字体载入后，都能恢复原来的大小和位置。
+  placeBubble(measured) {
+    const b = this.bubble;
+    if (!b.classList.contains('is-on')) return;
+    // 尺寸只在换内容和 ResizeObserver 通知时读，拖拽与漫游复用上次测量。
+    this.bubbleSize = measured || {
+      w: b.offsetWidth, h: b.offsetHeight,
+      tail: parseFloat(getComputedStyle(b, '::after').borderTopWidth) || 0,
+    };
+    const area = this.visibleClampRect();
+    if (!area) return;
+    const { x, y, anchor, below, scale } = this.bubblePlacement(area, this.bubbleSize);
+    b.classList.toggle('is-below', below);
+    const dx = x - this.margin.l - this.halfW;
+    b.style.transform = `translate(calc(-50% + ${dx}px), ${y - anchor}px) scale(${scale})`;
+    if (b.classList.contains('is-clickable')) this.syncInputRegions();
+  }
+
+  // x 为气泡中心，y 为白底下沿，均为窗口内的 CSS 坐标。
+  bubblePlacement(area, { w, h, tail }) {
+    const pad = 6;
+    const left = area.x + pad, right = area.x + area.w - pad;
+    const top = area.y + pad, bottom = area.y + area.h - pad;
+    const anchor = this.margin.t + this.size * S.BUBBLE_OVERLAP_RATIO;
+    const foot = this.margin.t + this.winH;
+    // 先保持原字号。头顶没有空间时把气泡挪到脚下，极端长文才按可见范围缩放。
+    const below = (this.margin.t - top < this.size * 0.12 || anchor - h < top) && bottom - foot >= h + tail;
+    const scale = Math.min(1, (right - left) / w, (bottom - top) / (h + tail));
+    const half = w * scale / 2;
+    const center = this.margin.l + this.halfW;
+    const x = Math.max(left + half, Math.min(center, right - half));
+    const y = below ? foot + h + tail : Math.max(top + h * scale, Math.min(anchor, bottom - tail * scale));
+    return { x, y, anchor, below, scale };
+  }
+
   renderBubble() {
     // 气泡单槽：同一时刻只显示一个（优先级：终态任务 > 碎碎念/对话 > 余额 > 非终态任务）。
     // 为什么终态任务不让位：完成/失败气泡只活 10s，被事件顶掉就彻底看不到了；非终态任务气泡
@@ -1987,6 +2075,7 @@ class PetSprite {
     if (slot === 'none') {
       // 三者都没有可显示的内容：隐藏（不占位，也就不会挡住任何一层）
       this.bubble.classList.remove('is-on');
+      this.bubbleSize = null;
       window.__dshPetDebug.lastBubbleTitle = '';
       this.syncInputBusy(); // 气泡没了 → 撤销它的控件矩形与 busy 标记（否则整窗还留着可点区域）
       return;
@@ -2058,6 +2147,7 @@ class PetSprite {
       }
     }
     this.bubble.classList.add('is-on');
+    this.placeBubble();
     window.__dshPetDebug.lastBubbleTitle = this.bubble.textContent.slice(0, 60);
     // 气泡内容/尺寸变了 → 重报控件矩形（可点的余额气泡要靠它拿点击），并同步 busy 标记。
     // 这里是所有显隐/换内容的汇聚点，放在这里就不会漏掉任何一条路径。

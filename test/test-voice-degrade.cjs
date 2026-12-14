@@ -12,107 +12,134 @@ function check(name, cond, extra) {
 	console.log((cond ? 'PASS ' : 'FAIL ') + name + (extra ? ' — ' + extra : ''));
 }
 
+// 让同一份桌面脚本负责选句、播放、字幕、冷却和自检，只替换外部环境与启动轮询。
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const response = (data, status = 200) => ({ ok: status === 200, status, json: async () => data });
+function desktop(index, bridge = true) {
+	const audio = [], captions = [], requests = [], timers = new Map(), nodes = {};
+	let now = Date.now();
+	const sprite = {
+		showWhisper(text) { this.whisperView = [{ text }]; this.whisperOn = true; captions.push(text); },
+		renderBubble() {},
+	};
+	class Audio extends EventTarget {
+		constructor(src) { super(); this.src = src; audio.push(this); }
+		play() { return Promise.resolve(); }
+		fire(type) { this.dispatchEvent(new Event(type)); }
+		pause() { this.paused = true; this.fire('pause'); }
+	}
+	const box = {
+		Audio, URL, URLSearchParams, sprites: [sprite], BRIDGE: bridge,
+		BASE: 'dsh-columbina-pet-bridge://dsh-columbina-pet/dsh-columbina-pet-7340',
+		location: { search: '?configUrl=http://localhost:3080/prefix/config' },
+		document: { getElementById: id => nodes[id] ??= {}, querySelector: () => null },
+		window: { __COLUMBINA_VOICE: index },
+		Date: class extends Date { static now() { return now; } },
+		setInterval() {}, clearInterval() {},
+		setTimeout(fn, ms) { timers.set(fn, ms); return fn; },
+		clearTimeout(fn) { timers.delete(fn); },
+		async fetch(url, opts) {
+			requests.push([opts.method || 'GET', url]);
+			return box.reply();
+		},
+	};
+	const boot = voice.indexOf('  // ---------- 启动 ----------');
+	require('node:vm').runInNewContext(voice.slice(0, boot) + `
+		window.test = { assetsFetch, stopAssetsCheck, applySettings,
+			play: (i, mode) => playLine(lineList[i], true, null, mode),
+			failed: () => Object.keys(failedOfficialFiles).length + Object.keys(failedOfficialAt).length,
+			summary(data, lang) { assetsInfo = data; panelLang = lang; return assetsRows(); } };
+	})();`, box);
+	return Object.assign(box, box.window.test, {
+		api: box.window.__columbinaVoice, sprite, audio, captions, requests, nodes, timers,
+		tick(ms) { now += ms; },
+		async next() {
+			const [fn, ms] = timers.entries().next().value;
+			timers.delete(fn); now += ms; fn(); await flush();
+		},
+	});
+}
+
 async function run() {
 	deadline.arm(20000, 'voice-degrade 用例（有 Promise 没结算）');
+	const { readVoiceIndex, voiceManifest } = await import('../lib/voice-pack.js');
+	const index = readVoiceIndex(path.join(root, 'runtime/electron-helper/voice/voice-index.js'));
+	const prefix = { zh: '原声暂不可用', ja: '音声を再生できません', en: 'Audio unavailable' };
+	for (const lang of Object.keys(prefix)) {
+		const d = desktop(index);
+		d.applySettings({ voiceLang: 'ja', subLang: lang, lines: [76] });
+		d.api.whisper('musing', true);
+		await flush();
+		const a = d.audio[0];
+		check(lang + ' 勾选 76，日语原声走完整桥接前缀', a.src === d.BASE + '/voice/official/ja/33.ogg');
+		a.fire('error'); a.fire('playing');
+		await flush();
+		for (let i = 0; i < 12 && d.timers.size; i++) await d.next();
+		const expected = index.lines[76].s[lang].map(s => s[1]);
+		expected[0] = prefix[lang] + ' · ' + expected[0];
+		check(lang + ' 无声时按字幕语言分段，只提示一次，不播无关片段',
+			JSON.stringify(d.captions) === JSON.stringify(expected) && !d.api.speaking && d.audio.length === 1);
+		d.applySettings({ voiceLang: lang, lines: [] });
+		check(lang + ' 空白名单不抽台词', d.api.whisper('musing', true) === null);
+	}
 
-	// 1. 源码层面：全局一票否决已撤，失败只记当前文件
-	check('没有 officialUnavailable 全局开关', voice.indexOf('officialUnavailable') < 0);
-	check('error 分支只记当前文件', /failedOfficialFiles\[file\] = true;/.test(voice));
-	check('入口按文件判定是否走原声',
-		/if \(officialFile && \(manual \|\| !failedOfficialFiles\[officialFile\] \|\| cooled\)\)/.test(voice));
-	check('自动路径有 30 秒冷却', /OFFICIAL_RETRY_COOLDOWN_MS = 30000;/.test(voice) && /failedOfficialAt\[officialFile\]/.test(voice));
-	check('菜单点播仍走共同的手动入口', voice.includes('playManualLine(node.__columbinaLine);'));
-	check('真正开口后清掉失败记录', /if \(failedOfficialFiles\[file\]\) delete failedOfficialFiles\[file\];/.test(voice));
-	check('手动点播入口带 manual', voice.includes("playLine(line, true, null, 'manual');"));
-	check('自动路径有忙碌闸（不打断当前播放）', /if \(!manual && speaking\) return null;/.test(voice));
-	check('忙碌闸排在原声与切片两条路之前',
-		voice.indexOf('if (!manual && speaking) return null;') < voice.indexOf('if (officialFile && (manual'));
-	check('迟到 playing 不清失败记录（先验 settled/token/shouldSpeak）',
-		/if \(settled \|\| token !== playToken\) return;\s*\n\s*if \(typeof shouldSpeak === 'function' && !shouldSpeak\(\)\) return;\s*\n\s*if \(failedOfficialFiles\[file\]\) delete/.test(voice));
-	check('清记录排在字幕判断之前',
-		voice.indexOf('if (failedOfficialFiles[file]) delete failedOfficialFiles[file];') <
-		voice.indexOf("audio.addEventListener('playing', startSubs"));
+	const d = desktop(index);
+	d.api.playLine(76); await flush();
+	d.audio[0].fire('error'); await flush();
+	d.audio[0].fire('playing');
+	d.play(76); await flush();
+	check('迟到的 playing 不解除 30 秒自动冷却', d.audio.length === 1 && d.failed() === 2);
+	const old = [...d.timers.keys()][0];
+	d.play(0); await flush();
+	const other = d.audio.at(-1);
+	old();
+	check('另一条照播，旧字幕不能回来', d.audio.length === 2 && d.captions.length === 2);
+	d.play(76);
+	check('自动播放不打断当前音频', !other.paused && d.api.speaking);
+	d.api.playLine(76); await flush();
+	check('手动可打断并重试', other.paused && d.audio.length === 3);
+	d.audio.at(-1).fire('error'); await flush();
+	d.tick(31000);
+	d.play(76); await flush();
+	check('冷却到期可再试', d.audio.length === 4);
+	d.audio.at(-1).fire('playing');
+	check('确认开口清掉失败记录', d.failed() === 0);
+	d.play(0, 'after-current'); await flush();
+	check('天气播报排在当前原声后面', d.audio.length === 4 && !d.audio.at(-1).paused);
+	d.audio.at(-1).fire('ended'); await flush();
+	check('前一句自然结束后天气播报开口', d.audio.length === 5);
 
-	// 2. 行为：切出真实 playLine，失败过的文件跳过原声，其它照常
-	const start = voice.indexOf('  function playLine(');
-	const end = voice.indexOf('  // ---------- 借用 dsh-pet 的气泡 ----------');
-	check('能切出 playLine', start >= 0 && end > start, `${start}/${end}`);
+	const mid = desktop(index);
+	mid.api.playLine(76); await flush();
+	const playing = mid.audio[0];
+	playing.fire('playing');
+	playing.currentTime = 24;
+	playing.fire('seeked');
+	const part = mid.captions.at(-1);
+	playing.fire('error'); await flush();
+	check('中途解码失败从当段接读，释放音频', part !== mid.captions[0] &&
+		mid.captions.at(-1) === prefix.zh + ' · ' + part && !mid.api.speaking && mid.timers.size === 1);
+	mid.api.stop();
+	check('取消无声回退立即收起并停止换段', !mid.sprite.whisperOn && !mid.timers.size);
+	mid.api.playLine(76); await flush();
+	mid.audio.at(-1).fire('error'); await flush();
+	mid.sprite.showWhisper('宿主新通知');
+	await mid.next();
+	check('新通知顶替后旧字幕不再抢回', mid.captions.at(-1) === '宿主新通知' && !mid.timers.size);
 
-	const hits = [];
-	const interrupts = [];
-	const stops = { n: 0 };
-	const mk = new Function(
-		'byId', 'playClip', 'lineFileOf', 'lineTextOf', 'lockLine', 'enqueue', 'stopAudio',
-		'recent', 'RECENT_MAX', 'showBubble', 'ownBubbleTake', 'holdBubbleTail', 'endOwnBubble', 'hits', 'interrupts', 'stops',
-		'var voiceLang = "zh", subLang = "zh", lastText = "", lastAt = 0;\n' +
-		'var speaking = false, playToken = 0, current = null;\n' +
-		'var failedOfficialFiles = Object.create(null);\n' +
-		'var failedOfficialAt = Object.create(null);\n' +
-		'var OFFICIAL_RETRY_COOLDOWN_MS = 30000;\n' +
-		'function playFileLine(line, withBubble, shouldSpeak, interrupt) { hits.push(line.t.zh); interrupts.push(interrupt); return null; }\n' +
-		voice.slice(start, end) +
-		'\nreturn { play: playLine, fail: function (f, at) { failedOfficialFiles[f] = true; failedOfficialAt[f] = at || Date.now(); },' +
-		' setSpeaking: function (v) { speaking = v; } };'
-	)(
-		new Map(), () => Promise.resolve(), (line) => (line && line.f && line.f.zh) || '',
-		() => '字幕', () => {}, (fn) => { fn(); }, () => { stops.n += 1; }, [], 6, () => true, 1, () => {}, () => {}, hits, interrupts, stops
-	);
+	const restored = desktop(index);
+	restored.applySettings({ enabled: false, intervalSec: 135, lines: [76], at: '2026-12-13' }, true);
+	restored.applySettings({ enabled: true, intervalSec: 90, lines: null, at: '2026-10-29' });
+	const settings = restored.api.state().settings;
+	check('桌面关闭自动播放后，旧默认值不能覆盖间隔和勾选', !settings.enabled && settings.intervalSec === 135 && settings.lines === 1);
 
-	mk.fail('zh/01.ogg');
-	mk.play({ t: { zh: '一' }, f: { zh: 'zh/01.ogg' } }, true);
-	check('失败过的原声文件不再走原声', hits.length === 0, 'hits=' + hits.join(','));
+	const http = desktop(index, false);
+	http.api.playLine(76); await flush();
+	http.reply = () => response({ voice: { ready: true } });
+	await http.assetsFetch(false);
+	check('独立 HTTP 沿用 configUrl 的路径', http.audio[0].src === 'http://localhost:3080/prefix/voice/official/zh/33.ogg' &&
+		http.requests[0][1] === 'http://localhost:3080/prefix/voice/health');
 
-	mk.play({ t: { zh: '二' }, f: { zh: 'zh/02.ogg' } }, true);
-	check('没试过的文件照常先走原声', hits.length === 1 && hits[0] === '二', 'hits=' + hits.join(','));
-
-	mk.fail('zh/02.ogg');
-	mk.play({ t: { zh: '二' }, f: { zh: 'zh/02.ogg' } }, true);
-	check('同一条再点也不会重复尝试', hits.length === 1, 'hits=' + hits.join(','));
-	mk.play({ t: { zh: '二' }, f: { zh: 'zh/02.ogg' } }, true, null, 'manual');
-	check('手动点播可以重试失败过的文件', hits.length === 2 && hits[1] === '二', 'hits=' + hits.join(','));
-
-	// 2.1 自动路径：冷却未到仍跳过，到期后允许再试（6.2sol 第七批复核第 4 条）
-	mk.fail('zh/01.ogg');
-	mk.play({ t: { zh: '一' }, f: { zh: 'zh/01.ogg' } }, true);
-	check('冷却未到：自动路径仍跳过失败的', hits.length === 2, 'hits=' + hits.join(','));
-	mk.fail('zh/01.ogg', Date.now() - 31000);
-	mk.play({ t: { zh: '一' }, f: { zh: 'zh/01.ogg' } }, true);
-	check('冷却到期：自动路径允许再试', hits.length === 3 && hits[2] === '一', 'hits=' + hits.join(','));
-
-	// 2.2 自动路径不打断正在说的句子（6.2sol 第八批复核第 4 条）
-	const beforeBusy = hits.length;
-	const stopsBefore = stops.n;
-	mk.setSpeaking(true);
-	const rAutoBusy = mk.play({ t: { zh: '三' }, f: { zh: 'zh/03.ogg' } }, true);
-	check('有人在说话时自动路径直接让路', rAutoBusy === null && hits.length === beforeBusy, 'hits=' + hits.join(','));
-	check('让路时没有 stopAudio（不打断当前播放）', stops.n === stopsBefore, 'stops=' + (stops.n - stopsBefore));
-	mk.play({ t: { zh: '三' }, f: { zh: 'zh/03.ogg' } }, true, null, 'manual');
-	check('手动点播仍然立刻接管', hits.length === beforeBusy + 1 && hits.at(-1) === '三' && interrupts.at(-1) === true, 'hits=' + hits.join(','));
-	mk.play({ t: { zh: '天气' }, f: { zh: 'zh/w.ogg' } }, true, null, 'after-current');
-	check('手动天气有人在播也入队，不要求抢占', hits.at(-1) === '天气' && interrupts.at(-1) === false && stops.n === stopsBefore);
-	mk.setSpeaking(false);
-	mk.play({ t: { zh: '四' }, f: { zh: 'zh/04.ogg' } }, true);
-	check('没人说话时自动路径照常走原声', hits[hits.length - 1] === '四' && hits.length === beforeBusy + 3, 'hits=' + hits.join(','));
-
-	// 3. 两端消费同一份修复结果，桌面只在确认齐全后恢复已降级的原声。
-	const hStart = voice.indexOf('  function clearFailedOfficialFiles() {');
-	const hEnd = voice.indexOf('\n  }\n', hStart) + '\n  }'.length;
-	check('能切出 clearing 实现', hStart >= 0 && hEnd > hStart, hStart + '/' + hEnd);
-	const helperSrc = voice.slice(hStart, hEnd);
-	const fetchStart = voice.indexOf('  function assetsFetch(');
-	const fetchEnd = voice.indexOf('\n  }\n', fetchStart) + '\n  }'.length;
-	const desktopRepair = new Function('fetch', 'sayQuiet', `
-		var failedOfficialFiles = { "zh/01.ogg": true };
-		var failedOfficialAt = { "zh/01.ogg": 1 };
-		var assetsBusy = "", assetsNote = "", assetsInfo = null, API_BASE = "/";
-		var panelTr = text => text, refreshAssets = () => {};
-		${helperSrc}
-		${voice.slice(fetchStart, fetchEnd)}
-		return async () => {
-			await assetsFetch(true);
-			return { assetsNote, failures: Object.keys(failedOfficialFiles).length + Object.keys(failedOfficialAt).length };
-		};
-	`);
 	const client = read('lib/client.js');
 	const webStart = client.indexOf('const webVoiceRepairLabel');
 	const webEnd = client.indexOf('\n};', webStart) + '\n};'.length;
@@ -124,19 +151,53 @@ async function run() {
 		['请求失败', { voice: { ready: true }, repaired: true }, false, '暂时无法检查语音包', 2],
 		['语音目录不可读', { voice: { ready: false, error: 'EACCES' } }, true, '暂时无法检查语音包', 2],
 	]) {
-		const bubbles = [];
-		const { assetsNote, failures } = await desktopRepair(
-			async () => ({ ok, status: ok ? 200 : 503, json: async () => data }),
-			(message) => bubbles.push(message)
-		)();
+		const h = desktop(index);
+		h.api.playLine(76); await flush();
+		h.audio[0].fire('error'); await flush();
+		h.reply = () => response(data, ok ? 200 : 503);
+		await h.assetsFetch(true);
+		const note = h.nodes['cv-assets-note'].textContent;
 		check(title + '的两端提示和桌面失败记录', webLabel(ok ? data : null) === text &&
-			(ok ? assetsNote.startsWith(text) : assetsNote.includes('HTTP 503')) &&
-			bubbles[0] === text && failures === expectedFailures);
+			(ok ? note.startsWith(text) : note.includes('HTTP 503')) &&
+			h.captions.at(-1) === text && h.failed() === expectedFailures);
 	}
 
-	// 4. 新旧宿主响应都能展示，缺件标题使用与搜索面板相同的翻译。
-	const { readVoiceIndex, voiceManifest } = await import('../lib/voice-pack.js');
-	const index = readVoiceIndex(path.join(root, 'runtime/electron-helper/voice/voice-index.js'));
+	const h = desktop(index);
+	const rows = () => h.nodes['cv-assets'].innerHTML;
+	const ready = { voice: { ready: true, files: 231 } };
+	for (const status of [403, 200, 401, 200]) {
+		h.reply = () => response(ready, status);
+		const pending = h.assetsFetch(false);
+		check(status + ' 检查中不残留旧计数', rows().includes('检查中') && !rows().includes('231'));
+		await pending;
+		check(status + ' 主区与请求结果相符', status === 200 ? rows().includes('已就绪') :
+			rows().includes('暂时无法检查') && !rows().includes('231') && h.nodes['cv-assets-note'].textContent.includes(status));
+	}
+	const before = h.requests.length;
+	h.reply = () => h.requests.length === before + 1 ? response(null, 502) : response({ busy: true });
+	await Promise.all([h.assetsFetch(true), h.assetsFetch(true)]);
+	for (let i = 0; i < 61; i++) await h.next();
+	const calls = h.requests.slice(before);
+	check('桥接超时后超过 120 秒仍只观察同一任务', rows().includes('修复中') && h.nodes['cv-assets-repair'].disabled &&
+		calls[0].join() === 'POST,' + h.BASE + '/voice/repair' && calls.slice(1).every(r => r.join() === 'GET,' + h.BASE + '/voice/health'));
+	h.reply = () => response({ voice: { ready: false }, lastError: 'download failed' });
+	await h.next();
+	check('最终失败时停止轮询且可重试', !h.timers.size && !h.nodes['cv-assets-repair'].disabled &&
+		h.nodes['cv-assets-note'].textContent.includes('修复未完成'));
+	h.reply = () => response({ busy: true });
+	await h.assetsFetch(false);
+	h.stopAssetsCheck();
+	check('关闭面板停止本地轮询', !h.timers.size);
+	let release;
+	h.reply = () => new Promise(resolve => { release = resolve; });
+	const stale = h.assetsFetch(true);
+	h.stopAssetsCheck();
+	h.reply = () => response(ready);
+	await h.assetsFetch(false);
+	release(response(null, 502)); await stale;
+	check('重开后迟到响应不能覆盖新结果或重新启动轮询', rows().includes('已就绪') && !h.timers.size &&
+		h.requests.at(-2)[0] === 'POST');
+
 	const manifest = voiceManifest(index);
 	check('发条其三沿用新增编号 76 并排在其二之后', index.lines[76]?.label === '关于桑多涅·发条其三' &&
 		index.lines[76].panelOrder === 32.5 && ['zh', 'ja', 'en'].every(lang => index.lines[76].f[lang] === lang + '/33.ogg'));
@@ -155,11 +216,7 @@ async function run() {
 	const webI18n = client.slice(client.indexOf('const WEB_MENU_I18N ='), client.indexOf('const WEB_VOICE_API ='));
 	const webSummary = new Function(webI18n + client.slice(client.indexOf('const webAssetsText ='),
 		client.indexOf('/** 网页端音量 / 静音')) + '\nreturn webAssetsText;')();
-	const desktopI18n = voice.slice(voice.indexOf('  var MENU_I18N ='), voice.indexOf('  function intervalText('));
-	const escapeSrc = voice.slice(voice.indexOf('  function cvEscape('), voice.indexOf('  function idleModeRow('));
-	const desktopSummary = new Function('assetsInfo', 'lang', desktopI18n + escapeSrc +
-		voice.slice(voice.indexOf('  function assetsMb('), voice.indexOf('  function refreshAssets(')) +
-		'\nconst panelTr = text => trText(text, lang); return assetsRows();');
+	const desktopSummary = h.summary;
 	const englishTitle = 'About Sandrone: Clockwork Nature III';
 	const japaneseTitle = 'サンドローネについて・ゼンマイ その三';
 	check('网页和桌面显示各语言数量与本地化缺件标题',
@@ -168,7 +225,8 @@ async function run() {
 		webSummary(data, 'ja').includes(japaneseTitle) && desktopSummary(data, 'ja').includes(japaneseTitle));
 	const legacy = { voice: { ready: true, zh: 76, ja: 76, en: 76, files: 228, bytes: 42 } };
 	check('旧宿主仍显示原有素材摘要', webSummary(legacy, 'en') === '76 voice lines' &&
-		desktopSummary(legacy, 'en').includes('228 段'));
+		desktopSummary(legacy, 'en').includes('228 clips') && desktopSummary(legacy, 'zh').includes('228 段') &&
+		desktopSummary(legacy, 'ja').includes('228 本'));
 }
 
 run().catch((err) => {

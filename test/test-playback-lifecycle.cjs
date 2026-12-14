@@ -1,5 +1,5 @@
 // 播放生命周期专项：桌面播放器「真正开始 / 收尾只结算一次」+ 气泡认号
-// 只切 voice.js 里的两个纯函数，用假 Audio 驱动，不启动 Electron。
+// 用假 Audio 驱动 voice.js 的播放、字幕与气泡收尾。
 const fs = require('fs');
 const path = require('path');
 const VOICE = path.join(__dirname, '..', 'runtime', 'electron-helper', 'voice', 'voice.js');
@@ -344,21 +344,18 @@ const playClip = new Function(
 	const fStart = src.indexOf('  function playFileLine(');
 	const fEnd = src.indexOf('  function playLine(');
 	check('能切出 playFileLine', fStart >= 0 && fEnd > fStart);
-	const fileState = { bubbles: 0, tails: 0, closes: 0, last: null, fallbacks: [] };
+	const fileState = { bubbles: 0, tails: 0, closes: 0, last: null, fallbacks: [], pins: [] };
 	const segSpec = [[['a'], 'ab'], [['a'], 'cd']];
 	const mkPlayFile = new Function(
 		'Audio', 'OFFICIAL_BASE', 'effectiveVolume', 'setTimeout', 'clearTimeout', 'console',
 		'lineFileOf', 'lineDurOf', 'subtitleOf', 'lineSegsOf', 'lockLine', 'stopAudio', 'enqueue',
 		'showBubble', 'ownBubbleTake', 'holdBubbleTail', 'endOwnBubble', 'normChars',
-		'voiceLang', 'subLang', 'setInterval', 'clearInterval', 'Date', 'playLineClips',
+		'voiceLang', 'subLang', 'setInterval', 'clearInterval', 'Date', 'playLineClips', 'pinBubbleForTail',
 		'var speaking = false; var playToken = 0; var current = null;\n' +
 		'var officialUnavailable = false; var failedOfficialFiles = Object.create(null); var failedOfficialAt = Object.create(null); var OFFICIAL_RETRY_COOLDOWN_MS = 30000; var lastText = ""; var lastAt = 0;\n' +
-		'var fileTimers = [];\n' +
-		'function clearFileTimers() { fileTimers.length = 0; }\n' +
 		watchdogSrc + '\n' +
 		src.slice(fStart, fEnd) +
-		'\nreturn { play: playFileLine, failed: function () { return !!failedOfficialFiles["l1.ogg"]; },' +
-		' timers: function () { return fileTimers.length; } };'
+		'\nreturn { play: playFileLine, failed: function () { return !!failedOfficialFiles["l1.ogg"]; } };'
 	)(
 		AudioCtor, 'voice/', () => 1, (fn, ms) => ({ fn, ms }), () => {}, { warn() {} },
 		() => 'l1.ogg', () => 2, () => '字幕', () => segSpec,
@@ -370,18 +367,20 @@ const playClip = new Function(
 		() => { fileState.closes += 1; },
 		(t) => String(t || '').replace(/\s/g, '').length,
 		'zh', 'zh', fakeSetInterval, fakeClearInterval, FakeDate,
-		line => { fileState.fallbacks.push(line.id); return Promise.resolve(); }
+		line => { fileState.fallbacks.push(line.id); return Promise.resolve(); },
+		take => fileState.pins.push(take)
 	);
 
-	// 原声正常路径：开口才排字幕，自然结束留尾巴
+	// 原声正常路径：开口才显示字幕，自然结束留尾巴
 	wdNow = 5_100_000;
 	intervals.clear();
 	fileState.tails = 0; fileState.closes = 0;
 	mkPlayFile.play({ id: 'L2' }, true);
 	const fb = created[created.length - 1];
-	check('原声开口前不排字幕', mkPlayFile.timers() === 0, `timers=${mkPlayFile.timers()}`);
+	fb.fire('timeupdate');
+	check('原声开口前不弹字幕', fileState.bubbles === 0);
 	fb.fire('playing');
-	check('原声开口后按切片数排字幕', mkPlayFile.timers() === 2, `timers=${mkPlayFile.timers()}`);
+	check('真正开口弹出首段', fileState.bubbles === 1);
 	fb.ended = true;
 	fb.fire('ended');
 	await fileState.last;
@@ -412,7 +411,7 @@ const playClip = new Function(
 	check('原声没开口也按启动预算结算', fileState.closes === 1, `closes=${fileState.closes}`);
 	await fileState.last;
 	fc.fire('playing');
-	check('原声超时后迟到的 playing 不排字幕', mkPlayFile.timers() === 0, `timers=${mkPlayFile.timers()}`);
+	check('原声超时后迟到的 playing 不弹字幕', fileState.bubbles === 0);
 	fc.fire('ended');
 	check('原声超时后迟到的 ended 不加尾巴', fileState.tails === 0, `tails=${fileState.tails}`);
 	fc.fire('pause');
@@ -426,8 +425,7 @@ const playClip = new Function(
 	fileState.tails = 0; fileState.closes = 0;
 	const audioBefore = created.length;
 	mkPlayFile.play({ id: 'L4' }, true, () => false);
-	check('原声失效时进队列就放弃', created.length === audioBefore && mkPlayFile.timers() === 0,
-		`audio=${created.length} timers=${mkPlayFile.timers()}`);
+	check('原声失效时进队列就放弃', created.length === audioBefore && fileState.bubbles === 0);
 	await fileState.last;
 
 	let stillWanted = true;
@@ -437,7 +435,7 @@ const playClip = new Function(
 	const fd = created[created.length - 1];
 	stillWanted = false;
 	fd.fire('playing');
-	check('原声开口瞬间失效则不排字幕', mkPlayFile.timers() === 0, `timers=${mkPlayFile.timers()}`);
+	check('原声开口瞬间失效则不弹字幕', fileState.bubbles === 0);
 	fd.ended = true;
 	fd.fire('ended');
 	await fileState.last;
@@ -461,7 +459,7 @@ const playClip = new Function(
 	{
 		const got = { clips: [], bubbles: 0, tails: 0, closes: 0, last: null };
 		const byId = new Map([['s1', { duration: 1 }], ['s2', { duration: 1 }]]);
-		const mkPlayLine = new Function('byId', 'playClip', 'lineFileOf', 'lineTextOf', 'lockLine', 'enqueue', 'stopAudio', 'recent', 'RECENT_MAX', 'showBubble', 'ownBubbleTake', 'holdBubbleTail', 'endOwnBubble', 'src',
+		const mkPlayLine = new Function('byId', 'playClip', 'lineFileOf', 'lineTextOf', 'lockLine', 'enqueue', 'stopAudio', 'recent', 'RECENT_MAX', 'showBubble', 'ownBubbleTake', 'holdBubbleTail', 'endOwnBubble', 'lineSegsOf', 'trText',
 			'var voiceLang = "zh", subLang = "zh", lastText = "", lastAt = 0; var speaking = false, playToken = 0, current = null; var officialUnavailable = false; var failedOfficialFiles = Object.create(null); var failedOfficialAt = Object.create(null); var OFFICIAL_RETRY_COOLDOWN_MS = 30000; function playFileLine() { return null; }\n' +
 			src.slice(
 				src.indexOf('  function playLine('),
@@ -499,7 +497,7 @@ const playClip = new Function(
 			7,
 			() => { got.tails += 1; },
 			() => { got.closes += 1; },
-			src
+			(line, lang) => line.s[lang], text => text
 		);
 		let wantSeg = true;
 		const line = { ids: ['s1', 's2'], s: { zh: [[['s1', 's2'], 'ab']] }, d: { zh: 1 } };
@@ -631,76 +629,52 @@ const playClip = new Function(
 	env.sprite = { whisperTimer: 6 };
 	check('不是自己的号就不碰定时器', pinBubbleForTail(10) === false && env.sprite.whisperTimer === 6);
 
-	// 5.10 原声末片：字幕由真实终态接管，缓冲把声音拖长也不提前收
+	// 5.10 播放头控制字幕，末片交给真实终态，取消后迟到的定位事件不再弹回。
 	{
-		const got = { bubbles: 0, pins: [], tails: 0, closes: 0, last: null };
-		const pend = [];
-		const segs3 = [[['a'], '一'], [['a'], '二'], [['a'], '三']];
-		const mk = new Function(
-			'Audio', 'OFFICIAL_BASE', 'effectiveVolume', 'setTimeout', 'clearTimeout', 'console',
-			'lineFileOf', 'lineDurOf', 'subtitleOf', 'lineSegsOf', 'lockLine', 'stopAudio', 'enqueue',
-			'showBubble', 'ownBubbleTake', 'holdBubbleTail', 'endOwnBubble', 'pinBubbleForTail', 'normChars',
-			'voiceLang', 'subLang', 'setInterval', 'clearInterval', 'Date',
-			'var speaking = false; var playToken = 0; var current = null;\n' +
-			'var officialUnavailable = false; var failedOfficialFiles = Object.create(null); var failedOfficialAt = Object.create(null); var OFFICIAL_RETRY_COOLDOWN_MS = 30000; var lastText = ""; var lastAt = 0;\n' +
-			'var fileTimers = [];\n' +
-			'function clearFileTimers() { fileTimers.length = 0; }\n' +
-			watchdogSrc + '\n' +
-			src.slice(fStart, fEnd) + '\nreturn playFileLine;'
-		)(
-			AudioCtor, 'voice/', () => 1, (fn) => { pend.push(fn); return pend.length; }, () => {},
-			{ warn() {} },
-			() => 'l9.ogg', () => 3, () => '字幕', () => segs3,
-			() => {}, () => {},
-			(fn) => { const p = fn(); got.last = p; return p; },
-			() => { got.bubbles += 1; return true; },
-			21,
-			() => { got.tails += 1; },
-			() => { got.closes += 1; },
-			(t) => { got.pins.push(t); },
-			(t) => String(t || '').replace(/\s/g, '').length,
-			'zh', 'zh', fakeSetInterval, fakeClearInterval, FakeDate
-		);
-		wdNow = 6_000_000;
-		intervals.clear();
-		mk({ id: 'L9' }, true);
-		const fe = created[created.length - 1];
+		const got = fileState;
+		got.bubbles = got.tails = got.closes = 0;
+		got.pins = [];
+		mkPlayFile.play({ id: 'L9' }, true);
+		const fe = created.at(-1);
+		fe.duration = 4;
 		fe.fire('playing');
-		check('三片字幕各排一个定时器', pend.length === 3, `pend=${pend.length}`);
-		pend[0](); pend[1]();
-		check('前两片照常弹自己的字幕', got.bubbles === 2);
-		check('前两片不接管末片', got.pins.length === 0, JSON.stringify(got.pins));
-		pend[2]();
-		check('末片弹完就摘掉估算定时器', got.bubbles === 3 && got.pins.length === 1 && got.pins[0] === 21,
-			`bubbles=${got.bubbles} pins=${JSON.stringify(got.pins)}`);
+		fe.currentTime = 1.2;
+		fe.fire('timeupdate');
+		check('按真实时长定位，同段不重复弹', got.bubbles === 1 && !got.pins.length);
+		fe.currentTime = 3;
+		fe.fire('seeked');
+		check('跳到末片接管隐藏计时', got.bubbles === 2 && got.pins.join() === '7');
+		fe.currentTime = 0;
+		fe.fire('seeked');
+		check('回拖重新显示第一段', got.bubbles === 3 && got.pins.length === 1);
+		fe.currentTime = 3;
+		fe.fire('timeupdate');
 		fe.ended = true;
 		fe.fire('ended');
 		await got.last;
-		check('真实结束才留余量', got.tails === 1 && got.closes === 0, `tails=${got.tails} closes=${got.closes}`);
-		const bubblesBefore = got.bubbles;
-		pend[2]();
-		check('结算之后迟到的字幕不再弹', got.bubbles === bubblesBefore);
+		check('真实结束才留阅读余量', got.tails === 1 && got.closes === 0 && got.pins.length === 2);
+		fe.currentTime = 0;
+		fe.fire('seeked');
+		check('结算后迟到的字幕不再弹', got.bubbles === 4);
 
-		mk({ id: 'L10' }, true);
-		const ff = created[created.length - 1];
+		mkPlayFile.play({ id: 'L10' }, true);
+		const ff = created.at(-1);
 		ff.fire('playing');
-		pend.slice(-3).forEach((fn) => fn());
+		ff.currentTime = 1.5;
+		ff.fire('timeupdate');
 		ff.fire('error');
 		await got.last;
-		check('原声报错也收掉接管的字幕', got.closes === 1 && got.tails === 1,
-			`closes=${got.closes} tails=${got.tails}`);
+		check('原声中途报错收掉有声字幕，不重播整句', got.closes === 1 && got.tails === 1 &&
+			got.pins.length === 3 && !got.fallbacks.includes('L10'));
 	}
 
 	// ---------- 结构：调用点接线 ----------
 	const playFile = src.slice(fStart, fEnd);
-	check('原声用 playing 起字幕', /audio\.addEventListener\('playing', startSubs, \{ once: true \}\);/.test(playFile));
 	check('原声 ended 后留阅读余量', /holdBubbleTail\(take\);/.test(playFile));
 	check('原声的自然结束不立刻收', !/ended', function \(\) \{\n          \/\* 原声一句一个文件：ended 就是这一句念完了，气泡再陪一会儿再收 \*\/\n          endOwnBubble\(take\);/.test(playFile));
 	check('原声结算有幂等闸', /if \(settled\) return;/.test(playFile));
 	check('原声取消立刻收气泡', /if \(!natural\) endOwnBubble\(take\);/.test(playFile));
 	check('原声也能分辨自然结束的 pause', /var natural = audio\.ended === true/.test(playFile));
-	check('原声末片字幕交给真实终态', /if \(i === segs\.length - 1 && take\) pinBubbleForTail\(take\);/.test(playFile));
-	check('原声结算后的迟到字幕不再弹气泡', /if \(settled \|\| token !== playToken\) return;/.test(playFile));
 	check('旧尾巴先认 view 再碰定时器', /if \(ownBubbleView && sprite && sprite\.whisperView && sprite\.whisperView !== ownBubbleView\) return false;\n    if \(sprite && sprite\.whisperTimer/.test(src));
 	const playLineBody = src.slice(src.indexOf('  function playLine('), src.indexOf('  // ---------- 借用 dsh-pet 的气泡 ----------'));
 	check('切片每片起播都在 playing 验展示号', /var head = \(i === 0 && withBubble !== false && text\);/.test(playLineBody) &&
@@ -721,7 +695,6 @@ const playClip = new Function(
 	check('启动预算 10 秒、停滞阈值 5 秒', /var WATCHDOG_START_MS = 10000;/.test(src) && /var WATCHDOG_STALL_MS = 5000;/.test(src));
 	check('挂起恢复有观察窗口', /if \(gap > WATCHDOG_RESUME_MS\)/.test(src));
 	check('切片入口先过 settled 闸', /if \(settled\) return;\n          if \(token !== playToken\) return;/.test(src));
-	check('原声入口先过 settled 闸', /if \(subsStarted \|\| settled\) return;/.test(src));
 	check('原声终态先过 settled 再留尾巴', /if \(settled\) return;\n          holdBubbleTail\(take\);/.test(src));
 	check('原声入口也带展示闸', /if \(typeof shouldSpeak === 'function' && !shouldSpeak\(\)\) return null;\n      stopAudio\(\);/.test(playFile));
 	check('原声首片开口前验展示号', /if \(typeof shouldSpeak === 'function' && !shouldSpeak\(\)\) \{\n            finish\(\);/.test(playFile));

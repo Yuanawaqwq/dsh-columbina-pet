@@ -1,7 +1,7 @@
 // 1.2.5.1 · 天气节奏与闲聊兜底：
 // ① fetchWeatherJson 两次尝试的预算必须是 8000ms + 400ms 间隔 + 4000ms，不能长到把用户的重复点击吞掉；
 // ② weatherLine 在退回闲聊时，既要避开刚念过的那句，也要避开上一次天气闲聊用过的那句；
-// ③ 用旧数据回答时要挂一个延迟后台刷新，而不是让旧数据一直躺在缓存里。
+// 旧数据刷新与失败重试由 test-127-weather.cjs 用可控时钟跑完整链路。
 const fs = require('fs');
 const path = require('path');
 const deadline = require('./_deadline.cjs');
@@ -88,11 +88,6 @@ function runWeatherLine(seedPool, lastText) {
   return api;
 }
 
-// ---------- ③ 旧数据要挂后台刷新 ----------
-function staleRefreshWired() {
-  return /端的是旧数据/.test(src) && /\},\s*8000\)/.test(src);
-}
-
 (async function main() {
   deadline.arm(20000, 'weather-pacing 用例（有 Promise 没结算）');
   const a = await budgetsFirstFail();
@@ -111,20 +106,11 @@ function staleRefreshWired() {
   ok(w1.lastChatter === pick1.text, '选过之后记下这次用的闲聊句');
   const pick2 = w1.pick({ mood: 'clear' });
   ok(pick2.text !== pick1.text, '连续两次天气闲聊不会用同一句（' + pick1.text + ' → ' + pick2.text + '）');
-  ok(pick2.text !== '别的台词', '也不会重复刚念过的那句');
 
+  ok(pool.includes(pick2.text) && w1.lastChatter === pick2.text, '第二次从池中抽取后更新避重记录');
   const w2 = runWeatherLine(pool, '闲聊·歌');
   const pick3 = w2.pick({ mood: 'clear' });
   ok(pick3.text !== '闲聊·歌', '刚念过的那句被排除（实际 ' + pick3.text + '）');
-
-  const w3 = runWeatherLine(pool, '不相干');
-  w3.pick({ mood: 'clear' });
-  const afterFirst = w3.lastChatter;
-  const w4 = runWeatherLine(pool, '不相干');
-  w4.pick({ mood: 'clear' });
-  ok(typeof afterFirst === 'string' && afterFirst.length > 0, '每一次天气闲聊都会更新避重记录');
-
-  ok(staleRefreshWired(), '旧数据兜底时挂了延迟后台刷新（8s 后重试）');
 
   deadline.disarm();
   require('./_done.cjs')(passed, fails.length);

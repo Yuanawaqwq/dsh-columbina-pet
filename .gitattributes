@@ -2,6 +2,9 @@
 
 # 运行入口的源码切片测试依赖 LF 换行。
 /lib/index.js text eol=lf
+/lib/host/*.js text eol=lf
+/lib/shared/*.cjs text eol=lf
+/scripts/check-runtime.mjs text eol=lf
 /lib/voice-prefs-lock.js text eol=lf
 /lib/client.js text eol=lf
 /test/**/*.cjs text eol=lf
@@ -23,3 +26,4 @@
 *.woff2 binary
 runtime/electron-helper/voice/voice.js text eol=lf
 runtime/electron-helper/shared-core.js text eol=lf
+runtime/electron-helper/usage.js text eol=lf

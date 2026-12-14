@@ -4,25 +4,9 @@ const path = require('node:path');
 const deadline = require('./_deadline.cjs');
 
 const root = path.join(__dirname, '..');
-const source = fs.readFileSync(path.join(root, 'lib', 'index.js'), 'utf8');
-const configStart = source.indexOf('//#region src/host/config.ts');
-const configEnd = source.indexOf('function sliceMemoryRounds(', configStart);
-const routeStart = source.indexOf('const handlePetRoute =');
-const routeEnd = source.indexOf('if (rest === "pet-display")', routeStart);
-if (configStart < 0 || configEnd < 0 || routeStart < 0 || routeEnd < 0) {
-  throw new Error('Could not find the host config code or PUT /config route');
-}
-
-const loadRoute = new Function('deps', `
-  const { configPaths, userRoot, userConfigPath, readFileSync, existsSync,
-    readdirSync, mkdir, writeFile, decodePathSafely, recordDisplayChange, syncDesktop, applyDiagLogSetting } = deps;
-  const ROUTE_PREFIX = '/dsh-columbina-pet-7340';
-  const LEGACY_ROUTE_PREFIX = '/dsh-pet-7340';
-  ${source.slice(configStart, configEnd)}
-  ${source.slice(routeStart, routeEnd)}
-  };
-  return { handlePetRoute, userConfigUnparsable };
-`);
+const { syncBuiltinESMExports } = require('node:module');
+const { createConfigRoute } = require('../lib/host/config-route.js');
+const { userConfigUnparsable } = require('../lib/host/config.js');
 
 const pet = {
   id: 'main', name: 'Columbina', size: 160, display: 'web', balanceEnabled: false,
@@ -53,21 +37,21 @@ async function run() {
   const reads = [];
   const diagReloads = [];
   let afterRead;
-  const { handlePetRoute, userConfigUnparsable } = loadRoute({
+  const route = createConfigRoute({
     configPaths, userRoot, userConfigPath: userFile,
-    existsSync: fs.existsSync, readdirSync: fs.readdirSync,
-    readFileSync(file, encoding) {
-      reads.push(file);
-      const data = fs.readFileSync(file, encoding);
-      afterRead?.(file);
-      return data;
-    },
-    mkdir: fs.promises.mkdir, writeFile: fs.promises.writeFile,
-    decodePathSafely: decodeURIComponent, recordDisplayChange() {}, syncDesktop() {},
-    applyDiagLogSetting(file) { diagReloads.push(fs.readFileSync(file, "utf8")); },
+    recordDisplayChange() {}, syncDesktop() {},
+    applyDiagLogSetting(file) { diagReloads.push(readFile(file, 'utf8')); },
   });
-  const put = (payload = body, query = '') =>
-    handlePetRoute(`/dsh-columbina-pet-7340/config${query}`, 'PUT', payload);
+  // 此用例是独立子进程。只观察正式模块读了几次，并能在两次读取之间替换文件。
+  const readFile = fs.readFileSync;
+  fs.readFileSync = (file, ...args) => {
+    const data = readFile(file, ...args);
+    reads.push(file);
+    afterRead?.(file);
+    return data;
+  };
+  syncBuiltinESMExports();
+  const put = (payload = body, query = '') => route('PUT', payload, new URL('/config' + query, 'http://localhost'));
   const saved = () => JSON.parse(fs.readFileSync(userFile, 'utf8'));
 
   try {
@@ -110,6 +94,8 @@ async function run() {
     check(changed.status === 200 && saved().diagLog === 'custom.log',
       'the corruption check and preserved keys come from the same read');
   } finally {
+    fs.readFileSync = readFile;
+    syncBuiltinESMExports();
     deadline.disarm();
     for (const file of [userFile, legacyUserFile]) {
       if (fs.existsSync(file)) fs.unlinkSync(file);

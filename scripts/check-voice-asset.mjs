@@ -16,7 +16,7 @@
  *   3  网络不可达，无法判定（默认不算失败；加 --strict 时会变成 1）
  *
  * 单独指定 --index 会下载归档；配 --file 离线检查。
- * HEAD 或 GET 请求失败时尝试下一个来源。所请求的检查全部通过才返回 0。
+ * 默认地址的 HEAD 或 GET 请求失败时尝试镜像。指定 DSH_VOICE_CHECK_URL 时不追加公共镜像。
  * 传输层用 node:https（不用 fetch/undici）：Windows 上 fetch + AbortController
  * 在退出时偶发 libuv 断言崩溃（UV_HANDLE_CLOSING），也会污染退出码。
  */
@@ -27,17 +27,17 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { readVoiceIndex, unpackVoicePack, voiceManifest } from "../lib/voice-pack.js";
+import { VOICE_PACK_SOURCES, readVoiceIndex, unpackVoicePack, voiceManifest } from "../lib/voice-pack.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const pack = pkg.voicePack || {};
 // 三个环境变量只为测试/临时指向用，正常发版不需要设置。
-const url = String(process.env.DSH_VOICE_CHECK_URL || pack.url || "").trim();
+const customUrl = process.env.DSH_VOICE_CHECK_URL;
+const url = String(customUrl || pack.url || "").trim();
 const expectSha = String(process.env.DSH_VOICE_CHECK_SHA256 || pack.sha256 || "").toLowerCase();
 const expectBytes = Number(process.env.DSH_VOICE_CHECK_BYTES || pack.bytes || 0);
 const defaultIndex = join(root, "runtime", "electron-helper", "voice", "voice-index.js");
-const MIRRORS = ["https://gh-proxy.com/", "https://ghfast.top/"];
 const TIMEOUT_MS = Number(process.env.DSH_VOICE_CHECK_TIMEOUT_MS) || 20000;
 
 const say = (mark, text) => console.log(`${mark} ${text}`);
@@ -124,11 +124,12 @@ async function main(options) {
 		return;
 	}
 
-	say("·", `检查语音包资产：${url}`);
+	say("·", `检查语音包资产：${customUrl ? "自备源" : url}`);
 	if (expectBytes) say("·", `期望大小：${fmt(expectBytes)} B`);
 
 	let directStatus;
-	for (const mirror of ["", ...MIRRORS]) {
+	const sources = customUrl ? VOICE_PACK_SOURCES.custom : VOICE_PACK_SOURCES.preflight;
+	for (const { prefix: mirror } of sources) {
 		const source = mirror || "直连";
 		const target = mirror + url;
 		const probe = await request(target);
@@ -163,10 +164,10 @@ async function main(options) {
 	}
 
 	if (directStatus === 404 || directStatus === 410) {
-		say("✗", `主源资产不可取（HTTP ${directStatus}），镜像也未通过检查`);
+		say("✗", `主源资产不可取（HTTP ${directStatus}）`);
 		return (process.exitCode = 1);
 	}
-	say("⚠", "无法判定：直连与镜像都未完成所请求的检查");
+	say("⚠", "无法判定：未能完成所请求的检查");
 	process.exitCode = strict ? 1 : 3;
 }
 

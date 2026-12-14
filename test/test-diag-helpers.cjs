@@ -7,33 +7,8 @@ const { setTimeout: delay } = require("node:timers/promises");
 const deadline = require("./_deadline.cjs");
 
 const src = fs.readFileSync(path.join(__dirname, "..", "lib", "index.js"), "utf8");
-const start = src.indexOf("//#region diag-helpers");
-if (start < 0) {
-  console.log("FAIL 找不到 //#region diag-helpers 切片标记");
-  process.exit(1);
-}
-const end = src.indexOf("//#endregion", start) + "//#endregion".length;
-const { binaryHeaderAcceptable, electronBinaryUsable, diag, helperDisabledByEnv, diagLogPath, watchDiagLogSetting } = new Function(
-  "openSync",
-  "readSync",
-  "closeSync",
-  "statSync",
-  "appendFileSync",
-  "renameSync",
-  "unlinkSync",
-  "watch",
-  "dirname",
-  "join",
-  "mkdirSync",
-  "readFileSync",
-  "dshHomeDir",
-  "Buffer",
-  "PLAT",
-  src.slice(src.indexOf("function stripJsonc("), src.indexOf("function readUserConfig(")) +
-    src.slice(start, end) +
-    "\nreturn { binaryHeaderAcceptable, electronBinaryUsable, diag, helperDisabledByEnv, diagLogPath, watchDiagLogSetting };",
-)(fs.openSync, fs.readSync, fs.closeSync, fs.statSync, fs.appendFileSync, fs.renameSync, fs.unlinkSync, fs.watch, path.dirname, path.join, fs.mkdirSync, fs.readFileSync,
-  () => tmp, Buffer, process.platform);
+const { applyDiagLogSetting, binaryHeaderAcceptable, electronBinaryUsable, diag,
+  helperDisabledByEnv, diagLogPath, watchDiagLogSetting } = require("../lib/host/diagnostics.js");
 
 let pass = 0;
 let fail = 0;
@@ -48,6 +23,8 @@ function ok(cond, label, extra) {
 }
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-pet-diag-"));
+const savedHome = process.env.DSH_HOME;
+process.env.DSH_HOME = tmp;
 const file = (name, buf) => {
   const p = path.join(tmp, name);
   fs.writeFileSync(p, buf);
@@ -160,6 +137,26 @@ if (process.platform === "win32") {
 }
 ok(electronBinaryUsable(path.join(tmp, "nope.exe")) === false, "文件不存在 → 不可用");
 
+// 用真实 JSONC 文件校验首次加载。运行期的原子替换、坏文件和热更新见下方 watcher 用例。
+function checkStartupDiag(config, dir) {
+  const def = path.join(dir, "diag.log");
+  for (const [value, expected] of [
+    [true, def], ["D:/logs/pet.log", "D:/logs/pet.log"], ["/var/log/pet.log", "/var/log/pet.log"],
+    ["logs/a.log", path.join(dir, "logs/a.log")], [false, ""], [undefined, ""], ["   ", ""],
+  ]) {
+    fs.writeFileSync(config, JSON.stringify({ diagLog: value }));
+    const got = applyDiagLogSetting(config);
+    ok(got === expected && diagLogPath({}) === (expected || undefined), "启动日志配置 " + JSON.stringify(value), got);
+    if (value === true) {
+      ok(diagLogPath() === def && diagLogPath({ DSH_PET_DIAG_LOG: " " }) === def, "空环境变量保留配置路径");
+      ok(diagLogPath({ DSH_PET_DIAG_LOG: "E:/tmp/diag.log" }) === "E:/tmp/diag.log", "环境变量优先于配置");
+    }
+  }
+  const boot = src.slice(src.indexOf("function apply(ctx)"));
+  const read = boot.search(/applyDiagLogSetting\(join\(userRoot,\s*["']main-config\.jsonc["']\)\)/);
+  ok(read >= 0 && read < boot.indexOf("startHelper(") && read < boot.indexOf("ensureVoicePack("), "启动 helper 和语音安装前先读取日志配置");
+}
+
 async function checkRuntimeDiag() {
   deadline.arm(10000, "等待运行期诊断配置生效");
   const saved = process.env.DSH_PET_DIAG_LOG;
@@ -168,6 +165,8 @@ async function checkRuntimeDiag() {
   const config = path.join(dir, "main-config.jsonc");
   const def = path.join(dir, "diag.log");
   const custom = path.join(dir, "custom.log");
+  fs.mkdirSync(dir, { recursive: true });
+  checkStartupDiag(config, dir);
   const stop = watchDiagLogSetting(config);
   const change = (raw) => {
     fs.writeFileSync(config + ".next", raw);
@@ -217,6 +216,8 @@ async function checkRuntimeDiag() {
 checkRuntimeDiag().catch((error) => {
   ok(false, "运行期诊断日志回归", error.stack);
 }).finally(() => {
+  if (savedHome === undefined) delete process.env.DSH_HOME;
+  else process.env.DSH_HOME = savedHome;
   fs.rmSync(tmp, { recursive: true, force: true });
   deadline.disarm();
   require('./_done.cjs')(pass, fail);

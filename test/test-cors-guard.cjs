@@ -1,14 +1,6 @@
 #!/usr/bin/env node
 /* crossSiteWriteBlocked 判据矩阵测试 */
-const fs = require("fs");
-const path = require("path");
-
-const src = fs.readFileSync(path.join(__dirname, "..", "lib", "index.js"), "utf8");
-const start = src.indexOf("function crossSiteWriteBlocked(");
-const end = src.indexOf("\n}", start) + 2;
-const { crossSiteWriteBlocked } = new Function(
-  src.slice(start, end) + "\nreturn { crossSiteWriteBlocked };",
-)();
+const { crossSiteWriteBlocked } = require("../lib/host/http.js");
 
 let pass = 0;
 let fail = 0;

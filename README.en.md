@@ -11,7 +11,7 @@ Four sprite sets · 77 official voice lines in three languages · Weather report
 <p><a href="README.md">中文</a> | <strong>English</strong> | <a href="README.ja.md">日本語</a></p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-a98cc9.svg)](LICENSE)
-![DSH](https://img.shields.io/badge/DSH-0.2.x-a98cc9.svg)
+![DSH](https://img.shields.io/badge/DSH-0.2.x%20%7C%200.3.0--rc.2-a98cc9.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-a98cc9.svg)
 
 <br />
@@ -48,9 +48,25 @@ Let me put the expectations up front:
 | :-: | :-: |
 | ![Four sprite sets](docs/screenshots/03-skins.png) | ![Settings panel](docs/screenshots/04-settings.png) |
 
+| Usage center | Voice pack & assets |
+| :-: | :-: |
+| ![Usage center](docs/screenshots/05-usage.png) | ![Voice pack & assets](docs/screenshots/06-voice-pack.png) |
+
 ## Release notes
 
 > Version-by-version details live in [CHANGELOG.md](./CHANGELOG.md); downloadable packages are on [Releases](https://github.com/Yuanawaqwq/dsh-columbina-pet/releases). Recent releases get a section here explaining **what changed and whether you need to touch your settings**.
+
+### 1.3.0
+
+This release brings together several rounds of maintenance and new features: a new Usage center, a refreshed settings panel with shared light and dark themes, support for DSH 0.3.0-rc.2, and fixes for configuration saving and compatibility. Fully quit and reopen DSH after upgrading. Your settings, preferences and voice library are kept; there is no need to download the voice pack again.
+
+- **Usage center** (right-click → Usage center): on desktop and web, see tokens, calls, active sessions and cache hit rate for today, the last 7 days, this month or all time, and explore activity by day or hour. The ledger groups by session and turn by default, expands to individual requests, and filters by model or source. Local live recording is off by default and starts only when you turn it on; you can also choose “Collect local history” to see sessions already in the current DSH profile without changing any chat.
+- **Prices and balance**: enter manual CNY prices per million tokens, or use the built-in peak/off-peak reference rates for DeepSeek direct Flash and V4 Pro. Estimates are for reference only; your provider's bill is authoritative. “View balance” remains available, and the Usage center shows the sum of topped-up and granted balance by currency.
+- **Settings panel and themes**: shortcuts at the top of Settings jump to Sound, Language, Look, Assets, Lines and Weather. Settings and Usage center share a light/dark theme, remembered separately on desktop and web, and both panels can be dragged by their title bar.
+- **Motion and playback**: the switch interval now starts when the current clip starts playing, and the clip finishes before the next one loads; fixed an old clip's ending stealing a slow or replaced load, and work-state interrupts.
+- **DSH 0.3.0-rc.2**: compatibility declarations, peer ranges and environment tables updated. Fixed anonymous health checks and broadcast endpoints that could return 401 on RC2, while keeping cross-site write protection.
+- **Safer configuration and installs**: `//` and `/* */` inside user text are no longer treated as comments; saving settings for two pets at once no longer loses an update; an unreadable config needs confirmation before it is overwritten; menu replacements wake pending long-polls; a custom voice source no longer falls back to a public mirror or leaks its private URL into logs.
+- **Verification**: 33 test files and 1,615 assertions; Node 22.12.0 / 24.12.0, a real DSH 0.3.0-rc.2 host integration, desktop playback and subtitles, language switching, missing-track repair and web regressions all pass. The external voice pack remains the 231-track v1.2.11 archive with the same checksum.
 
 ### 1.2.11
 
@@ -117,6 +133,8 @@ This maintenance release improves preference saving, weather reports, and deskto
 
 Everything here is reachable from the **context menu** or the **settings panel**; each entry below spells out "entry point / how to use it / what to watch out for".
 
+Right-click the pet to open the **Settings panel**. The shortcuts jump to Sound, Language, Look, Assets, Lines and Weather. Select the moon for dark mode or the sun for light mode. Settings and the Usage center share the same theme. The desktop and browser remember their choices separately.
+
 ### Sprites and animations (four 2D live sets)
 
 - Entry: "2D live sprite" in the context menu.
@@ -172,6 +190,21 @@ Everything here is reachable from the **context menu** or the **settings panel**
 - Host endpoints: `GET <prefix>/voice/health`, `POST <prefix>/voice/repair`; they return the directory, count and size of voice clips / animations / memes, and a missing voice pack is re-downloaded on the spot.
 - The desktop panel page is a `file://` origin, so these two endpoints answer with `access-control-allow-origin: *` (1.2.1).
 
+### Usage center
+
+Right-click the pet and choose **Usage center**. Drag either panel by its title bar within the current display’s work area or the browser viewport. Click outside the Usage center to dismiss it.
+
+- **Include history** counts calls in sessions visible to DSH even with recording off. It selects All. The read count shows scan progress. The scan skips inherited events in forks, merges duplicates with the live ledger and flags unreadable sessions. History stays in host memory until you select Hide history or restart the host.
+- **DeepSeek balance** queries the signed-in DSH account on open and refresh. It shows top-ups plus bonuses by currency, or Unavailable if the query fails. Refresh also updates the ledger and rescans history if included. These actions make no model calls.
+- **Start recording** tracks new calls in the current DSH profile’s ledger, shared between desktop and web. Recording is off by default.
+- **Overview** covers today, the last seven days, this month or all dates. Active sessions counts DSH sessions with requests in the selected period. Select the card to see their turns. Activity shows local dates, active-day averages, the busiest day and streaks, or calls grouped by hour. Today's daily chart includes the previous six days for context. Select a day, hour, model or source to see details.
+- **Ledger** groups matching requests by DSH session and turn, including tool steps, retries and model changes. Expand a turn for details or switch to Calls. Each page holds 15 rows. Sessions are numbered by recency within the results. Pet chat, whispers and calls with no turn appear separately. Including history can recover missing turn numbers and correct earlier zero counts when the same event provides a complete breakdown. These corrections apply only in the merged view.
+- **Total tokens** include ordinary input, cache reads and writes, and output, counting cached input once. DSH reports ordinary input separately from cache. When the total is missing or zero, the ledger sums the complete breakdown. If the reported total confirms that input already includes cache, the ledger accounts for that overlap. A second figure excludes cache reads when all reports include a breakdown. API requests count observed model attempts including failures and retries. The cache hit rate divides cache reads by all input tokens (ordinary, read and write) across calls with breakdowns. A dash means no input was available.
+- **Pricing** estimates CNY per million tokens. For recognized direct DeepSeek Flash and V4 Pro models, each request is priced at the recorded time using [peak and off-peak rates](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) before grouping. The offline table starts at 08:00 Beijing time on August 1, 2026 and includes the September 10 Flash price change and remaining 2026 holidays. Cache reads and writes use the cache hit rate. Estimates may differ from your bill.
+- Manual rates override all time slots for that provider and model and reprice history. Zero means free. A missing price for a nonzero component or a missing breakdown leaves the request unpriced. Clear all fields to restore defaults.
+- The ledger counts observed DSH assistant events, pet chat and whispers from activation onward. Retries count separately. Failed attempts use the model recorded at request time. Attempts without a confirmed model appear under Unknown model and remain unpriced. Calls without usage count toward calls only. If the breakdown still conflicts with a nonzero reported total, only that total counts. Deleted sessions and missing token reports cannot be reconstructed. The ledger cannot infer subscription quotas. Local voice playback makes no model call.
+- Use **Settings** to pause or clear entries. Each profile stores up to 5,000 calls under `$DSH_HOME/columbina-pet/usage/`, retiring the oldest 250 at a time. Files contain counts, time, source, model, outcome, turn, hashed session ID, deduplication IDs and settings. The plugin stores no message text, keys or balances. Clearing entries preserves rates and chats.
+
 ### Balance query
 
 - Entry: "Check balance" in the context menu (it can be set to refresh on a schedule in the config).
@@ -196,23 +229,25 @@ Everything here is reachable from the **context menu** or the **settings panel**
 
 | Item | Requirement |
 | --- | --- |
-| DSH | 0.2.x (0.2.1-rc.2 / 0.2.2-rc.1 / 0.2.2-rc.3 desktop builds verified working) |
+| DSH | 0.2.x, 0.3.0-rc.1 and 0.3.0-rc.2 (web UI, desktop helper and local session statistics tested in an isolated 0.3.0-rc.2 host with the development build) |
 | Node.js | ≥ 22.12 |
 | OS | Windows / macOS / Linux |
 | Electron | 43.3.0 (downloaded automatically on first run, or manually `node scripts/ensure-electron.mjs`) |
 
 ## Development and testing
 
-- **The published artifact is `lib/`, and there is no build step**: change behaviour by editing `lib/index.js` (host half) or `lib/client.js` (web half) directly.
+- DSH loads `lib/` directly. No compilation is required. The host entry point `lib/index.js` wires up the [host modules](lib/host/README.md) and routes. The web client runs `lib/client.js`. The desktop helper lives in `runtime/electron-helper/`.
+- Edit shared logic in the listed sections of the desktop `shared-core.js`. Common menu, panel and voice titles live in the `pet/labels` section of `voice/voice.js`. Keep web overrides in `WEB_MENU_I18N`. Run `npm run sync:shared` and review the client diff. Use official translations for voice lines and preserve IDs and subtitle timing.
 - `src/` is semi-synchronised TypeScript reference that drifts from `lib/` (the chatter overlay, the web-side real physics and the `data-dsh-pet-subtitle` host additions live only in `lib/`). **For real behaviour, read `lib/`** — see `src/README.md` (repo-only, not shipped in the npm package).
 - Self-check commands:
 
   ```bash
-  npm run check   # node --check lib/index.js lib/client.js
+  npm run check   # Check runtime syntax and shared sections without writing files
   npm test        # every case under test/: zero dependencies, built-ins only, no network
   ```
 
-- **29 test files** cover concurrent preferences, weather, playback lifecycles, media ranges, and the test runner. CI uses Node.js 22 and 24 in `.github/workflows/ci.yml`.
+- Run `node test/run.mjs anim-dwell` to check motion switching. Replace `anim-dwell` with `weather`, `diag-helpers` or `prefs` for weather, diagnostics or preference contracts. For web saves, retries and late responses, also run `warmup-city`.
+- **31 test files** cover usage and pricing, concurrent preferences, weather, playback lifecycles, media ranges, and the test runner. CI uses Node.js 22 and 24 in `.github/workflows/ci.yml`.
 - Before a release, also run `node scripts/check-voice-asset.mjs`: the voice pack is an external asset, so confirm in advance that it is still online.
 
 ## Package size: why it is this big, and how to shrink it
@@ -322,11 +357,11 @@ Then add it to the profile's `package.json`:
 
 **Quit DSH completely and start it again** (closing the window or refreshing the page does not count as a restart).
 
-### Install from npm (1.2.11)
+### Install from npm (1.3.0)
 
 ```bash
 cd ~/.dsh/profiles/<你的 profile>
-npm install dsh-columbina-pet@1.2.11
+npm install dsh-columbina-pet@1.3.0
 ```
 
 Once it is installed, add `dsh-columbina-pet` to the profile's `dsh.profile.bundles` the same way, then **quit DSH completely and open it again**.
@@ -397,11 +432,11 @@ The host exposes one self-check at `GET /dsh-columbina-pet-7340/healthz`: versio
 curl http://127.0.0.1:<DSH 端口>/dsh-columbina-pet-7340/healthz
 ```
 
-The version section has four fields: `version` (the version in the `package.json` on disk, read fresh on every request), `activatedVersion` (the one running in memory), `buildSha256` (the current sha256 of the `lib/index.js` on disk), and `activatedBuildSha256` (the sha256 computed **at the moment the plugin activated**, kept in memory and not updated when the disk changes). If the first three agree, the version is consistent; if `version` is newer than `activatedVersion`, a package was swapped in without a restart; if `buildSha256` differs from `activatedBuildSha256`, **the same version number was built again while the old copy is still what runs in memory** (`needsRestart: true`).
+Compare `version` with `activatedVersion` for package changes. The pair `buildSha256` and `activatedBuildSha256` covers the host entry point. Compare `hostModulesSha256` with `activatedHostModulesSha256` to include the host modules. Replacing a single module can set `needsRestart` even when the entry point stays unchanged. The web client has a separate `clientBuildSha`.
 
 When `assetRoots.externalActive` is `true` and `externalFileCount > 0`, external assets are in use (1.0.3+); when `voicePack.active` is `false`, look at `voicePack.lastError`.
 
-There is also corroborating evidence that needs no URL: `~/.dsh/columbina-pet/activation.json` records the time, version, `buildSha256` and `activatedBuildSha256` of the most recent activation, plus whether the on-disk version differs from the running one (`needsRestart`).
+`~/.dsh/columbina-pet/activation.json` captures the time, versions and hashes at the last activation. Check `/healthz` for subsequent changes on disk.
 
 ### Diagnostic log (optional, 1.2.4+)
 
@@ -443,7 +478,7 @@ Once it has downloaded, Columbina appears on your desktop; right-click her to op
 | What to check | Where | Expected |
 | --- | --- | --- |
 | Version matches | `version` and `activatedVersion` from `/healthz` | the two are the same; different = a package was swapped in without a restart |
-| Code matches | `buildSha256` and `activatedBuildSha256` | the same; different with `needsRestart: true` → quit DSH fully and reopen |
+| Host code | `hostModulesSha256` and `activatedHostModulesSha256` | Values match. If `needsRestart` is true, quit DSH completely and reopen it. |
 | Voice pack | `voice.ready` and `voice.languages` from `/voice/health` | `ready` is `true`, and `present` equals `expected` for Chinese, Japanese and English (currently 77 each) |
 | Desktop helper | `helperRunning` from `/healthz` | `true` in desktop mode; may be `false` in web mode |
 
@@ -531,7 +566,7 @@ If that feels like too much trouble, just message [六硬币的好活](https://s
 
 | Menu | What it does |
 | --- | --- |
-| Switch interval | how long a motion **plays at least** before the next one takes over (Immediately / 1–60 s, default is switch immediately; literal since 1.2.6) |
+| Switch interval | Play a motion for at least the selected time, then finish the current loop before switching. Choose one playthrough or 1–60 seconds. Changing this setting lets the current playthrough finish and applies the new interval to the next motion. The desktop default is 2 seconds. The web default is one playthrough. |
 | 2D live sprite set | switch instantly between the four sprite sets |
 | Language | switch voice language, subtitle language and menu language between Chinese / Japanese / English independently |
 | Model size | 0.5× – 3×, with the window kept inside the screen's work area |
@@ -591,6 +626,7 @@ Voice is a **classic script sidecar**: `runtime/electron-helper/voice/voice.js`,
 
 - **Do not delete it or replace it.** Delete it and new users silently degrade to "no original voice", and `/voice/repair` cannot bring it back.
 - Before a release, run `node scripts/check-voice-asset.mjs`. By default it probes the primary source with HEAD and tries `gh-proxy.com`, then `ghfast.top`, if the request fails, including HTTP 404 or 410. Add `--sha` to download the archive (about 26.6 MB) and check its size, SHA-256 and the three-language track manifest. A failed GET also tries the next source. Validation failures stop the check immediately. If no source completes the requested check, a primary HEAD response of 404 or 410 gives exit code 1. For other network failures the exit code is 3 by default or 1 with `--strict`.
+- Set `DSH_VOICE_CHECK_URL` for the preflight check or `DSH_VOICE_PACK_URL` for installation to use your own source. The script follows redirects from that source but never forwards the URL to a public mirror on failure.
 - If the voice content really must change later, go with "a new Release asset + update `voicePack.url` and `sha256` together", never overwrite the old file in place.
 
 > The settings panel is **implemented by this plugin itself**: laid out in the page on the web, inside the pet window on the desktop. The sibling plugin [dsh-columbina-theme](https://github.com/Columbina-sn/dsh-columbina-theme) provides theme skins (recolours, backgrounds, BGM and so on) and is **optional**; the menu and the settings panel work without it.
@@ -608,9 +644,9 @@ Voice is a **classic script sidecar**: `runtime/electron-helper/voice/voice.js`,
 
 ```
 dsh-columbina-pet/
-├─ lib/                    # Prebuilt host and browser plugin (DSH loads this)
+├─ lib/                    # Host, shared modules and web client
 ├─ src/                    # TypeScript source (reference only; repo-only, not in the npm package)
-├─ test/                   # 11 zero-dependency cases (npm test runs this directory)
+├─ test/                   # Zero-dependency tests run with npm test
 ├─ runtime/electron-helper # Desktop pet runtime: main process, sprite, renderer, voice sidecar
 │  └─ voice/               #   voice.js, voice-index.js, 94 clip segments (official voice is external)
 ├─ docs/screenshots/       #   README previews (repo-only, not in the npm package)
@@ -631,8 +667,8 @@ dsh-columbina-pet/
 
 ## Building on it
 
-- `lib/` is the build output and is what the DSH runtime loads; `src/` is only a source reference. After editing `src/` you have to rebuild `lib/` yourself as a TypeScript project (the upstream build config is not published with the package).
-- Everything under `runtime/` is a classic script you can edit directly; after editing, self-check with `node --check <file>.js` and restart the pet for the change to take effect.
+- `src/` is a historical TypeScript reference. Edit the runtime files in `lib/` and `runtime/`.
+- The desktop main process uses CommonJS and the renderer uses classic scripts. Run `npm run check` and `npm test`, then restart the pet to verify your changes.
 - Debugging in the page: `window.__columbinaVoice` exposes `state()`, `speak(text)`, `whisper(scene, force)`, `weatherInfo(force)`, `weather(force)`, `setLang`, `setScale`, `setSkin` and other hooks.
 
 ## Known limitations

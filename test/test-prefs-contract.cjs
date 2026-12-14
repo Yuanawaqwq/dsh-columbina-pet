@@ -5,7 +5,6 @@ const root = path.join(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8').replace(/\r\n/g, '\n');
 const deadline = require('./_deadline.cjs');
 const client = read('lib/client.js');
-const host = read('lib/index.js');
 
 const results = [];
 function check(name, cond, extra) {
@@ -224,31 +223,7 @@ deadline.arm(20000, 'prefs-contract 用例（有 Promise 没结算）');
 		check('冲突状态提示重新确认偏好', st.webPrefsStatusText('zh') === '有改动尚未保存 · 需重新确认偏好', st.webPrefsStatusText('zh'));
 		S.conflict = false;
 
-		// ---------- 5. 宿主路由契约（静态） ----------
-		check('宿主读侧区分 missing / read_error / parse_error',
-			/if \(code === "ENOENT"\) status = "missing";/.test(host) &&
-			/else if \(e instanceof SyntaxError\) status = "parse_error";/.test(host) &&
-			/else status = "read_error";/.test(host) &&
-			/obj: prefsStatus === "ok" \? \{ ok: true, status: "ok", prefs: clientPrefs, rev: prefsRevNow \}/.test(host));
-		check('宿主按契约协商决定回包形状',
-			/const contractV2 = /.test(host) && /if \(!contractV2\) return \{/.test(host) &&
-			/searchParams.get\("contract"\) === "2"/.test(host));
-		check('宿主写侧按代次 + 序号 + 版本拒绝迟到写入',
-			/stale prefs seq/.test(host) && /stale prefs rev/.test(host) &&
-			/reqBaseRev !== storedRev/.test(host) && /staleReply/.test(host));
-		check('宿主先校验后迁移，坏配置不被写回',
-			host.indexOf('prefsStatus = "parse_error";') < host.indexOf('prefs.prefsRev = 2;', host.indexOf('prefsStatus === "ok" && prefs.prefsRev === void 0')),
-			'validate-before-migrate');
-		check('并发版本写进 prefs.json，偏好与版本单次原子替换',
-			/__writer: nextWriter/.test(host) &&
-			/\{ epoch: reqEpoch, seq: reqSeq, rev: storedRev \+ 1, storeEpoch: storeEpochNow \}/.test(host) &&
-			/\{ epoch: storedEpoch, seq: storedSeq, rev: storedRev \+ 1, storeEpoch: storeEpochNow \}/.test(host) &&
-			/replacePrefsJson\(st\.prefsFile, merged\)/.test(host) && /renameSync\(tmp, file\)/.test(host) &&
-			!/renameSync\(seqTmp, seqFile\)/.test(host) && !/writeFileSync\(seqTmp/.test(host));
-		check('装载与后台协商共用同步提交入口',
-			client.includes('webCommitPrefsSnapshot(res, { source: "background" })') &&
-			client.includes('webCommitPrefsSnapshot(res, { isCurrent, confirmAtStart })'));
-
+		// 宿主协议的协商、迁移和原子写入由 test-prefs-route.cjs 直接调用正式处理器验证。
 
 		// ---------- 6. v2 协商：404 回退 / 缺版本 / 实例切换（6.2sol 第三十三批复核） ----------
 		{

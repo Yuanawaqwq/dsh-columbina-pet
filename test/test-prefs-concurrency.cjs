@@ -1,28 +1,18 @@
 const assert = require('node:assert/strict');
 const { fork } = require('node:child_process');
-const { createHash, randomUUID } = require('node:crypto');
+const { createVoicePrefsHandler } = require('../lib/host/voice-prefs.js');
 const { once } = require('node:events');
 const fs = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const deadline = require('./_deadline.cjs');
 
-const root = join(__dirname, '..');
 const v2 = 'voice-prefs-v2';
 const legacy = 'voice-prefs';
 
 async function worker(dir) {
   const { withVoicePrefsLock } = await import('../lib/voice-prefs-lock.js');
-  const host = fs.readFileSync(join(root, 'lib', 'index.js'), 'utf8');
-  const start = host.indexOf('const newStoreEpoch = () => {');
-  const end = host.indexOf('const handlePetRoute = async', start);
-  assert(start >= 0 && end > start);
-  const route = new Function(
-    'join', 'readFileSync', 'writeFileSync', 'renameSync', 'unlinkSync', 'randomUUID',
-    'createHash', 'VOICE_EXTERNAL_DIR', 'normalizeVoiceLang', 'normalizePanelLang',
-    host.slice(start, end) + '\nreturn handleVoicePrefsRoute;',
-  )(join, fs.readFileSync, fs.writeFileSync, fs.renameSync, fs.unlinkSync, randomUUID,
-    createHash, dir, (v) => v, (v) => v);
+  const route = createVoicePrefsHandler(dir);
   const file = join(dir, 'prefs.json');
   const access = (rest, method, payload) => withVoicePrefsLock(file, () =>
     route(rest, method, payload == null ? null : JSON.stringify(payload), '/' + rest).obj);

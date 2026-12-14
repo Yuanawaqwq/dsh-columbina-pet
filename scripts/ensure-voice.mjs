@@ -21,7 +21,7 @@ import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from "no
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fillVoiceFiles, inspectVoicePack, readVoiceIndex, unpackVoicePack, voiceManifest, writeVoicePackMarker } from "../lib/voice-pack.js";
+import { VOICE_PACK_SOURCES, fillVoiceFiles, inspectVoicePack, readVoiceIndex, unpackVoicePack, voiceManifest, writeVoicePackMarker } from "../lib/voice-pack.js";
 import { withPathLock } from "../lib/voice-prefs-lock.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -51,21 +51,10 @@ function verifyArchive(bytes) {
 	}
 }
 
-/** 依次尝试：直连 → ghfast.top → gh-proxy.com（公开镜像，均为前缀拼接）。 */
-function candidates() {
-	const list = [{ label: "主源", url: baseUrl }];
-	if (process.env.DSH_VOICE_PACK_URL) return list;
-	list.push(
-		{ label: "ghfast", url: "https://ghfast.top/" + baseUrl },
-		{ label: "gh-proxy", url: "https://gh-proxy.com/" + baseUrl }
-	);
-	return list;
-}
-
 /** 单次下载：总预算 + 停滞检测（长时间没有新字节就立刻换镜像，而不是干等满预算）。 */
-async function fetchArchive(url) {
+async function fetchArchive(url, label) {
 	const stallMs = Number(process.env.DSH_COLUMBINA_VOICE_STALL_MS) || 20000;
-	console.log(`[voice] 下载语音包 ${url}（总预算 ${Math.round(budgetMs / 1000)}s，停滞 ${Math.round(stallMs / 1000)}s 换镜像）`);
+	console.log(`[voice] 下载语音包 · ${label}（总预算 ${Math.round(budgetMs / 1000)}s，停滞 ${Math.round(stallMs / 1000)}s 中止本次请求）`);
 	const ctrl = new AbortController();
 	const startedAt = Date.now();
 	let lastByteAt = startedAt;
@@ -86,7 +75,7 @@ async function fetchArchive(url) {
 		try {
 			res = await fetch(url, { redirect: "follow", signal: ctrl.signal });
 		} catch (error) {
-			throw new Error(`下载请求失败：${error && error.message ? error.message : String(error)}`);
+			throw new Error(`下载请求失败：${String(error?.message ?? error).replaceAll(url, label)}`);
 		}
 		if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
 		const total = Number(res.headers.get("content-length")) || 0;
@@ -120,12 +109,14 @@ async function downloadArchive() {
 		return bytes;
 	}
 	const failures = [];
-	for (const { label, url } of candidates()) {
+	const sources = process.env.DSH_VOICE_PACK_URL ? VOICE_PACK_SOURCES.custom : VOICE_PACK_SOURCES.install;
+	for (const { label, prefix } of sources) {
+		const url = prefix + baseUrl;
 		try {
-			return await fetchArchive(url);
+			return await fetchArchive(url, label);
 		} catch (e) {
 			failures.push({ label, error: e });
-			console.warn(`[voice] ${url} 失败：${e instanceof Error ? e.message : String(e)}`);
+			console.warn(`[voice] ${label} 失败：${e instanceof Error ? e.message : String(e)}`);
 		}
 	}
 	const main = failures.find(({ error }) => error?.code === "VOICE_PACK_SHA256") ?? failures[0];

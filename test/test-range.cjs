@@ -4,7 +4,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const http = require("http");
-const { pipeline } = require("node:stream/promises");
+const { sendFile } = require("../lib/host/http.js");
 const { handleBridgeRequest } = require("../runtime/electron-helper/bridge-request.js");
 const deadline = require('./_deadline.cjs');
 
@@ -72,18 +72,6 @@ async function closedWithoutStream(probe) {
   });
 }
 
-const src = fs.readFileSync(path.join(__dirname, "..", "lib", "index.js"), "utf8");
-const start = src.indexOf("function parseRangeHeader(");
-const end = src.indexOf("/** 该宠物是否参与桌面模式");
-if (start < 0 || end < 0) throw new Error("切片失败");
-const code = src.slice(start, end);
-
-const { sendFile } = new Function(
-  "open",
-  "pipeline",
-  code + "\nreturn { sendFile };",
-)(open, pipeline);
-
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pet-range-"));
 const file = path.join(tmpDir, "sample.bin");
 const BODY = Buffer.from("0123456789abcdefghij", "utf8"); // 20 字节
@@ -106,13 +94,13 @@ const server = http.createServer((req, res) => {
       return this;
     };
   }
-  if (req.url === "/ok") sendFile(res, file, "application/octet-stream", req);
-  else if (req.url === "/large") sendFile(res, largeFile, "application/octet-stream", req);
-  else if (req.url === "/swap") sendFile(res, swapFile, "application/octet-stream", req);
+  if (req.url === "/ok") sendFile(res, file, "application/octet-stream", req, open);
+  else if (req.url === "/large") sendFile(res, largeFile, "application/octet-stream", req, open);
+  else if (req.url === "/swap") sendFile(res, swapFile, "application/octet-stream", req, open);
   else if (req.url === "/404") {
     res.writeHead(404);
     res.end();
-  } else sendFile(res, path.join(tmpDir, "missing.bin"), "application/octet-stream", req);
+  } else sendFile(res, path.join(tmpDir, "missing.bin"), "application/octet-stream", req, open);
 });
 
 function httpRequest(pathname, headers = {}) {

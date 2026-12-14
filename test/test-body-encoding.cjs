@@ -1,25 +1,5 @@
 #!/usr/bin/env node
-/* decodeBodyBuffer / looksMojibake 单元测试：切出 lib/index.js 里的两段实现，在 Node 里直接跑 */
-const fs = require("fs");
-const path = require("path");
-
-const src = fs.readFileSync(path.join(__dirname, "..", "lib", "index.js"), "utf8");
-
-function grab(name) {
-  const start = src.indexOf(`function ${name}(`);
-  if (start < 0) throw new Error(`找不到函数 ${name}`);
-  const end = src.indexOf("\n}", start);
-  return src.slice(start, end + 2);
-}
-
-const code = [
-  grab("decodeBodyBuffer"),
-  grab("looksMojibake"),
-  src.slice(src.indexOf("const MOJIBAKE_MARKS ="), src.indexOf("\n", src.indexOf("const MOJIBAKE_MARKS ="))),
-].join("\n");
-const { decodeBodyBuffer, looksMojibake } = new Function(
-  code + "\nreturn { decodeBodyBuffer, looksMojibake };",
-)();
+const { decodeBodyBuffer, looksMojibake } = require("../lib/host/http.js");
 
 let pass = 0;
 let fail = 0;

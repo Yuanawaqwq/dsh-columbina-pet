@@ -147,7 +147,9 @@ function presClock() {
   };
 }
 
-function buildPres({ city = 'Guangzhou', cached, holdGuangzhou = false, bridge = false } = {}) {
+function buildPres({ city = 'Guangzhou', cached, holdGuangzhou = false, bridge = false, lang = 'zh', badForecast = false } = {}) {
+  let forecasts = 0;
+  const durations = [];
   const clock = presClock();
   const store = new Map([[GEO_KEY, JSON.stringify({ ...PRES_PLACES[city], at: clock.Date.now() })]]);
   if (cached) store.set(CACHE_KEY, JSON.stringify({ at: clock.Date.now(), ...cached }));
@@ -163,19 +165,21 @@ function buildPres({ city = 'Guangzhou', cached, holdGuangzhou = false, bridge =
     clearTimeout: clock.clearTimeout,
     window: { localStorage: { getItem: (k) => store.get(k), setItem: (k, v) => store.set(k, v) } },
     normLang: (v) => v,
-    subLang: 'zh',
+    subLang: lang,
     bank: { menu: [] },
     fetch: async (url) => {
       if (url.indexOf('ipwho.is') >= 0) {
         return presReply({ success: true, city: 'Shanghai', country_code: 'CN', latitude: 31.2, longitude: 121.5 });
       }
       if (url.indexOf('geocoding-api') >= 0) return presReply({ results: [{ name: '上海' }] });
+      forecasts++;
+      if (badForecast && forecasts === 1) return presReply({});
       if (url.indexOf('latitude=23.1') >= 0 && holdGuangzhou) { noteStarted(); return oldResponse; }
       return presForecast(url.indexOf('latitude=31.2') >= 0 ? 16 : 21);
     },
     stopAudio() {},
     retractBubble: () => bridge,
-    showBubble: (text) => bubbles.push(text),
+    showBubble(text, ms) { bubbles.push(text); durations.push(ms); },
     weatherSummary: (w) => w.city + ' / ' + w.temp + '℃',
     weatherLine: (w) => w.city + ' / ' + w.temp + '℃',
     playLine: (line) => spoken.push(line),
@@ -183,7 +187,7 @@ function buildPres({ city = 'Guangzhou', cached, holdGuangzhou = false, bridge =
   };
   const make = new Function(
     ...Object.keys(deps),
-    [REGION, PRES_SPEAK, 'return { speakWeather, readWeather, locate, bumpWeatherDisplay };'].join('\n'),
+    [REGION, slice(VOICE_SRC, 'function weatherFailText()', '\n  }'), PRES_SPEAK, 'return { speakWeather, readWeather, locate, bumpWeatherDisplay };'].join('\n'),
   );
   return {
     api: make(...Object.values(deps)),
@@ -192,6 +196,8 @@ function buildPres({ city = 'Guangzhou', cached, holdGuangzhou = false, bridge =
     spoken,
     oldStarted,
     releaseOld,
+    durations,
+    get forecasts() { return forecasts; },
     storedWeather: () => JSON.parse(store.get(CACHE_KEY)),
   };
 }
@@ -330,18 +336,61 @@ function buildPres({ city = 'Guangzhou', cached, holdGuangzhou = false, bridge =
     ok(/speakWeather\(\{ geo: force === 'geo', manual: true \}\)/.test(VOICE_SRC), '⑦ helper 命令 weather 也走手动模式');
   }
 
-  // ⑧ 手动模式：先端旧数据、网络回来再换，且不再插「云有点厚」
+  // ⑧ 旧预报的日期按本地时间显示，不能把昨天的读数看作今天。
   {
-    ok(/var manual = opts\.manual === true;/.test(VOICE_SRC), '⑧ speakWeather 认 manual');
-    ok(/earlyText = weatherSummary\(snap\);/.test(VOICE_SRC), '⑧ 先把手里的那份算成一句');
+    const at = (year, day, hour, minute) => new Date(year, 10, day, hour, minute).getTime();
+    const now = at(2026, 19, 21, 30);
+    class FixedDate extends Date {
+      constructor(value = now) { super(value); }
+      static now() { return now; }
+    }
+    const age = new Function('Date', 'normLang', 'subLang', 'w',
+      slice(VOICE_SRC, 'function weatherAgeText(w)', '\n  }') + '\nreturn weatherAgeText(w);');
+    const yesterday = at(2026, 18, 19, 13);
+    for (const [lang, stamp, expected] of [
+      ['zh', at(2026, 19, 9, 5), '（旧数据 · 09:05）'], ['zh', yesterday, '（旧数据 · 11-18 19:13）'],
+      ['zh', at(2025, 18, 19, 13), '（旧数据 · 2025-11-18 19:13）'],
+      ['zh', now - 3 * 60000, ''], ['zh', 0, ''],
+      ['en', yesterday, ' (older reading, 11-18 19:13)'], ['ja', yesterday, '（古い記録・11-18 19:13）'],
+    ]) {
+      const got = age(FixedDate, (v) => v, lang, { at: stamp });
+      ok(got === expected, '⑧ ' + lang + ' 旧数据日期 ' + stamp + ' 期望 ' + expected + ' 实际 ' + got);
+    }
+  }
+
+  // 慢请求直到第 4 秒才提示。用错语言或计时提前都能从气泡看出来。
+  for (const [lang, text] of [['zh', '云有点厚，再等等…'], ['ja', '雲が少し厚いみたい、もう少し待ってね…'],
+    ['en', 'The readings are slow to come... give me a moment…']]) {
+    const h = buildPres({ lang, holdGuangzhou: true });
+    const speech = h.api.speakWeather({ manual: true });
+    await h.oldStarted;
+    await h.clock.advance(3999);
+    ok(h.bubbles.length === 1, '⑧ ' + lang + ' 未到 4 秒只有第一条气泡');
+    await h.clock.advance(1);
+    ok(h.bubbles[1] === text, '⑧ ' + lang + ' 第 4 秒的等待提示，实际 ' + h.bubbles[1]);
+    h.releaseOld();
+    await PRES_FLUSH();
+    await h.clock.advance(5000);
+    await speech;
+  }
+  // 首次取数失败，有旧预报时 8 秒后静默刷新，否则在 20 秒后重试。
+  for (const cached of [undefined, { city: '广州', temp: 12 }]) {
+    const h = buildPres({ cached, badForecast: true });
+    const speech = h.api.speakWeather({ manual: true });
+    await PRES_FLUSH();
+    const wait = cached ? 8000 : 20000;
+    if (cached) ok(h.bubbles.length === 1 && h.bubbles[0] === '广州 / 12℃', '⑧ 缓存先展示且不重复显示');
+    else ok(h.bubbles[1]?.includes('问不到') && h.durations[1] === 5600, '⑧ 失败提示保留 5.6 秒');
+    const before = h.bubbles.length;
+    await h.clock.advance(wait - 1);
+    await speech;
+    ok(h.forecasts === 1 && h.bubbles.length === before, '⑧ 等待刷新期间不重复请求或补弹中间态');
+    await h.clock.advance(1);
+    ok(h.forecasts === 2 && h.storedWeather()?.temp === 21 && h.bubbles.length === before, '⑧ 静默刷新成功 ' + wait + 'ms');
+  }
+  {
     ok(/snap\.stale = Date\.now\(\) - \(Number\(snap\.at\) \|\| 0\) >= 5 \* 60 \* 1000;/.test(VOICE_SRC), '⑧ 旧数据要标成 stale');
-    ok(/var reassure = earlyText \? null : setTimeout/.test(VOICE_SRC), '⑧ 已经有旧数据就不再插中间态');
-    ok(/if \(summary !== earlyText\) \{/.test(VOICE_SRC), '⑧ 新旧一样就别重复刷气泡');
-    ok(/if \(earlyText && retractBubble\(\)\) \{/.test(VOICE_SRC), '⑧ 换新的先收回旧气泡，不原地换字');
     ok(/function retractBubble\(\)/.test(VOICE_SRC), '⑧ 有收气泡的小工具');
-    ok(/唔……让我再看一眼。/.test(VOICE_SRC), '⑧ 收起来之前先垫一句过渡（不静默换字）');
-    ok(/var bridgeMinMs = 2000;/.test(VOICE_SRC), '⑧ 过渡句至少留 2 秒读完（不能闪一下就没）');
-    ok(/var bridgeMaxMs = 6000;/.test(VOICE_SRC), '⑧ 数据迟迟不回时过渡句也一直挂着');
     ok(/snap\.city = String\(g0\.cityZh\);/.test(VOICE_SRC), '⑧ 旧数据里的英文地名先换回中文');
     ok(/weatherCache\.city = geo\.cityZh;/.test(VOICE_SRC), '⑧ 反查到中文名后顺手改天气存档，下次先端旧数据也是中文');
     ok(/readWeather\(\{ fresh: manual, geo: opts\.geo === true \}\)/.test(VOICE_SRC), '⑧ 手动点强制刷新，自动轮转仍吃缓存');
@@ -547,9 +596,12 @@ function buildPres({ city = 'Guangzhou', cached, holdGuangzhou = false, bridge =
     const normalSpeech = normal.api.speakWeather({ manual: true });
     await PRES_FLUSH();
     ok(normal.bubbles.length === 2, '⑮ 旧数据 + 桥接句，一共两句（实际 ' + normal.bubbles.length + '）');
-    await normal.clock.advance(5000);
+    await normal.clock.advance(1999);
+    ok(normal.bubbles.at(-1) === '唔……让我再看一眼。' && normal.durations.at(-1) === 6000, '⑮ 过渡气泡停留至少 2 秒，最长 6 秒');
+    await normal.clock.advance(1);
+    ok(normal.bubbles.at(-1) === '广州 / 21℃', '⑮ 两秒后揭晓');
+    await normal.clock.advance(3000);
     await normalSpeech;
-    ok(normal.bubbles[normal.bubbles.length - 1] === '广州 / 21℃', '⑮ 没被顶掉时揭晓照常执行');
     ok(normal.spoken.length === 1, '⑮ 没被顶掉时台词照常念');
 
     const h = buildPres(config);

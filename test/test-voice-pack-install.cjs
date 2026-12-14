@@ -52,7 +52,8 @@ async function run() {
       const fetch = globalThis.fetch;
       const mirrorTarget = (url) => {
         const source = url.startsWith('https://ghfast.top/') ? 'fast'
-          : url.startsWith('https://gh-proxy.com/') ? 'proxy' : 'primary';
+          : url.startsWith('https://gh-proxy.com/') ? 'proxy'
+          : url.startsWith('https://fixture.invalid/') ? 'custom' : 'primary';
         return process.env.DSH_TEST_MIRROR_ORIGIN + '/' + source;
       };
       globalThis.fetch = (url, options) => fetch(mirrorTarget(url), options);
@@ -62,11 +63,24 @@ async function run() {
     require('node:module').syncBuiltinESMExports();
   `);
   const repo = path.resolve(__dirname, '..');
-  const installer = path.join(repo, 'scripts', 'ensure-voice.mjs');
+  const installerRel = 'scripts/ensure-voice.mjs';
   const indexRel = 'runtime/electron-helper/voice/voice-index.js';
   const { inspectVoicePack, readVoiceIndex, voiceManifest, writeVoicePackMarker } = await import('../lib/voice-pack.js');
   const { withPathLock } = await import('../lib/voice-prefs-lock.js');
-  const index = readVoiceIndex(path.join(repo, indexRel));
+  // 并发、重试等场景只需两句真实台词；最后的镜像安装和预检仍跑完整发行索引。
+  const release = readVoiceIndex(path.join(repo, indexRel));
+  const index = { lines: [release.lines[0], release.lines.at(-1)] };
+  function fixture(name) {
+    const dir = path.join(root, name);
+    for (const rel of ['package.json', 'lib/voice-pack.js', 'lib/voice-prefs-lock.js', installerRel]) {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.copyFileSync(path.join(repo, rel), path.join(dir, rel));
+    }
+    fs.mkdirSync(path.dirname(path.join(dir, indexRel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, indexRel), JSON.stringify(index));
+    return dir;
+  }
+  const installer = path.join(fixture('small'), installerRel);
   const manifest = voiceManifest(index);
   const tracks = manifest.paths;
   const zh = tracks.find(rel => rel.startsWith('zh/'));
@@ -223,15 +237,10 @@ async function run() {
     console.log('PASS 目标文件发布中途失败不产生成功标记，已就绪音轨保留并可重试');
     pass++;
 
-    const sandbox = path.join(root, 'package');
-    for (const rel of ['package.json', 'lib/voice-pack.js', 'lib/voice-prefs-lock.js', 'scripts/ensure-voice.mjs', indexRel]) {
-      const out = path.join(sandbox, rel);
-      fs.mkdirSync(path.dirname(out), { recursive: true });
-      fs.copyFileSync(path.join(repo, rel), out);
-    }
+    const sandbox = fixture('migration');
     const legacy = path.join(sandbox, path.dirname(indexRel), 'official');
     seed(legacy, tracks, 'legacy');
-    const sandboxInstaller = path.join(sandbox, 'scripts', 'ensure-voice.mjs');
+    const sandboxInstaller = path.join(sandbox, installerRel);
     const migration = install('migrated', { installer: sandboxInstaller, badSha: true });
     await succeeded(migration);
     assert.equal(fs.existsSync(migration.ready), false);
@@ -374,7 +383,8 @@ async function run() {
     console.log('PASS 解包阶段强杀后，下次安装清理同一语音库的暂存目录并顺利完成');
     pass++;
 
-    const mirrorData = archiveData('mirror');
+    const releaseTracks = voiceManifest(release).paths;
+    const mirrorData = archiveData('mirror', releaseTracks);
     handlers.set('/mirror-error/primary', res => res.end('bad sha'));
     handlers.set('/mirror-error/fast', res => res.writeHead(403, 'Forbidden').end());
     handlers.set('/mirror-error/proxy', res => res.writeHead(404, 'Not Found').end());
@@ -384,15 +394,27 @@ async function run() {
     assert.match(finalLine, /安装失败：主源：sha256 不匹配.+ghfast：HTTP 403.+gh-proxy：HTTP 404/);
     assert.ok(finalLine.length < 500);
     assert.equal(fs.existsSync(badMirrors.marker), false);
-    handlers.set('/mirror-works/primary', res => res.end('bad sha'));
-    handlers.set('/mirror-works/fast', res => res.end(mirrorData));
-    const fallback = install('mirrors-work', { mirrors: origin + '/mirror-works', sha: hash(mirrorData) });
+    const customUrl = 'https://fixture.invalid/private-track/voice.tar.gz?sign=local-only';
+    const downloads = [];
+    for (const name of ['primary', 'fast', 'proxy', 'custom']) {
+      handlers.set('/mirror-works/' + name, res => {
+        downloads.push(name);
+        if (name === 'custom') return res.writeHead(503).end();
+        res.end(name === 'primary' ? 'bad sha' : mirrorData);
+      });
+    }
+    const fallback = install('mirrors-work', { installer: path.join(repo, installerRel), mirrors: origin + '/mirror-works', sha: hash(mirrorData) });
     await succeeded(fallback);
-    assert.equal(read(fallback.target, ja), 'mirror');
-    console.log('PASS 镜像全部失败时保留 SHA 根因，仍能使用校验成功的镜像');
+    assert.deepEqual(downloads, ['primary', 'fast']);
+    for (const track of releaseTracks) assert.equal(read(fallback.target, track), 'mirror', track);
+    downloads.length = 0;
+    const customJob = install('custom', { url: customUrl, mirrors: origin + '/mirror-works' });
+    assert.doesNotMatch(await failed(customJob, /HTTP 503/), /private-track|local-only/);
+    assert.deepEqual(downloads, ['custom']);
+    console.log('PASS 默认下载可回退镜像并保留 SHA 根因，自备源失败不换源');
     pass++;
 
-    async function preflightViaMirrors(args, sources, expectedSha = hash(mirrorData)) {
+    async function preflightViaMirrors(args, sources, { url = '', sha = hash(mirrorData) } = {}) {
       const probes = [];
       for (const [source, [head, get]] of Object.entries(sources)) {
         handlers.set('/preflight-mirror/' + source, (res, req) => {
@@ -408,8 +430,8 @@ async function run() {
         });
       }
       const result = await launch(preflight, args, {
-        DSH_VOICE_CHECK_URL: 'https://fixture.invalid/voice.tar.gz',
-        DSH_VOICE_CHECK_SHA256: expectedSha,
+        DSH_VOICE_CHECK_URL: url,
+        DSH_VOICE_CHECK_SHA256: sha,
         DSH_VOICE_CHECK_BYTES: String(Buffer.byteLength(mirrorData)),
         DSH_VOICE_CHECK_STRICT: '',
         DSH_TEST_MIRROR_ORIGIN: origin + '/preflight-mirror',
@@ -430,27 +452,36 @@ async function run() {
       assert.deepEqual(result.probes, expectedProbes);
       assert.match(result.output, /镜像可取：https:\/\/ghfast\.top\//);
       assert.match(result.output, /sha256 一致/);
-      assert.match(result.output, new RegExp(`全部 ${tracks.length} 条三语音轨`));
+      assert.match(result.output, new RegExp(`全部 ${releaseTracks.length} 条三语音轨`));
     }
     assert.deepEqual(fs.readdirSync(temp), []);
     console.log('PASS 预检在 HEAD、GET HTTP 或传输失败后接着试镜像，并校验最终归档');
     pass++;
 
+    const mirrorsUp = { proxy: [200, 200], fast: [200, 200] };
     const unavailable = { primary: [200, 503], proxy: [404, 404], fast: [200, 502] };
-    for (const [args, expectedCode] of [[['--sha'], 3], [['--sha', '--strict'], 1], [[], 0]]) {
-      const result = await preflightViaMirrors(args, unavailable);
-      assert.equal(result.code, expectedCode, result.output);
-      assert.deepEqual(result.probes, args.length
-        ? ['HEAD primary', 'GET primary', 'HEAD proxy', 'HEAD fast', 'GET fast']
-        : ['HEAD primary']);
+    const allProbes = ['HEAD primary', 'GET primary', 'HEAD proxy', 'HEAD fast', 'GET fast'];
+    // 自备源即使失败也不能把地址发给镜像；默认源则按原顺序回退。
+    for (const [args, sources, code, probes] of [
+      [[], { ...mirrorsUp, primary: [503] }, 0, ['HEAD primary', 'HEAD proxy']],
+      [[], { ...mirrorsUp, custom: [503] }, 3, ['HEAD custom']],
+      [['--sha', '--strict'], { ...mirrorsUp, custom: [200, 503] }, 1, ['HEAD custom', 'GET custom']],
+      [[], unavailable, 0, ['HEAD primary']],
+      [['--sha'], unavailable, 3, allProbes],
+      [['--sha', '--strict'], unavailable, 1, allProbes],
+    ]) {
+      const result = await preflightViaMirrors(args, sources, { url: sources.custom ? customUrl : '' });
+      assert.deepEqual(result.probes, probes);
+      assert.equal(result.code, code, result.output);
+      assert.doesNotMatch(result.output, /private-track|local-only/);
     }
     const invalidSha = await preflightViaMirrors(['--sha'], {
       ...unavailable, primary: [200, 200],
-    }, '0'.repeat(64));
+    }, { sha: '0'.repeat(64) });
     assert.equal(invalidSha.code, 1, invalidSha.output);
     assert.match(invalidSha.output, /sha256 不符/);
     assert.deepEqual(invalidSha.probes, ['HEAD primary', 'GET primary']);
-    console.log('PASS 预检保留 HEAD 快速路径、全源不可取的退出码和 SHA 硬失败');
+    console.log('PASS 预检保留 HEAD 快速路径、退出码和 SHA 硬失败，自备源失败不换源');
     pass++;
   } finally {
     readyWait.abort();

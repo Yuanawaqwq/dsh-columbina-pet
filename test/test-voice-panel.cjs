@@ -25,11 +25,18 @@ function makeEl(tag) {
     offsetWidth: 0,
     isConnected: true,
     _on: {},
-    addEventListener(type, fn) { (el._on[type] = el._on[type] || []).push(fn); },
+    addEventListener(type, fn, options) {
+      (el._on[type] = el._on[type] || []).push(fn);
+      options?.signal?.addEventListener('abort', () => el.removeEventListener(type, fn));
+    },
+    setPointerCapture(id) { el.captured = id; },
+    hasPointerCapture(id) { return el.captured === id; },
+    releasePointerCapture() { delete el.captured; },
     fire(type, ev) { (el._on[type] || []).forEach((fn) => fn(ev)); },
     removeEventListener(type, fn) { if (el._on[type]) el._on[type] = el._on[type].filter((listener) => listener !== fn); },
     setAttribute(k, v) { el.attributes[k] = v; if (k === 'value') el.value = v; },
     getAttribute(k) { return el.attributes[k]; },
+    toggleAttribute(k, on) { if (on) el.attributes[k] = ''; else delete el.attributes[k]; },
     removeChild() {},
     remove() {},
     appendChild(c) { el.children.push(c); return c; },
@@ -39,7 +46,12 @@ function makeEl(tag) {
     pause() {},
     load() {},
     cloneNode() { return makeEl(tag); },
-    querySelector() { return makeEl('div'); },
+    querySelector(selector) {
+      if (selector === '.cv-theme') return themeButton;
+      if (selector === '.cv-card') return card;
+      if (selector === '.cv-head') return head;
+      return makeEl('div');
+    },
     querySelectorAll() { return []; },
     closest() { return null; },
   };
@@ -58,6 +70,11 @@ const store = new Map();
 const created = [];
 const audioSources = [];
 const cvBody = makeEl('div'); // 假 DOM 不解析 innerHTML，单独给 #cv-body 一个稳定节点
+const themeButton = makeEl('button'), card = makeEl('div'), head = makeEl('div');
+cvBody.querySelector = selector => ({
+  '[data-sec="volume"]': { parentElement: { offsetTop: 150 } },
+  '[data-sec="quiet"]': { parentElement: { offsetTop: 300 } },
+})[selector] || null;
 const documentEvents = makeEl('document');
 const windowEvents = makeEl('window');
 const immediateTimers = [];
@@ -73,6 +90,7 @@ const doc = {
   createElement(tag) { const el = makeEl(tag); created.push(el); return el; },
   createTextNode(t) { return { nodeValue: String(t) }; },
   getElementById(id) {
+    if (id === 'columbina-usage') return null;
     if (id === 'cv-body') return cvBody; // renderPanel 只往这个节点里写
     const hit = created.find((el) => el.id === id);
     if (hit) return hit;
@@ -102,6 +120,7 @@ const ctx = {
   fetch() { return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}), text: () => Promise.resolve('') }); },
   URL,
   URLSearchParams,
+  AbortController,
   Date,
   Math,
   JSON,
@@ -191,6 +210,8 @@ Object.assign(win, {
 vm.createContext(ctx);
 let loadErr = null;
 try {
+  const usage = fs.readFileSync(path.join(REPO, 'runtime/electron-helper/usage.js'), 'utf8');
+  vm.runInContext(usage, ctx, { filename: 'usage.js' });
   vm.runInContext(src, ctx, { filename: 'voice.js' });
 } catch (e) {
   loadErr = e;
@@ -209,15 +230,36 @@ function panelHtml(section) {
 }
 
 const checks = [];
+const beforePanel = (documentEvents._on.visibilitychange || []).length;
 const vol = panelHtml('volume');
-checks.push(['面板含 data-sec="volume"', /data-sec="volume"/.test(vol)]);
-checks.push(['音量滑杆 0~100 step5', /type="range" min="0" max="100" step="5"[^>]*data-act="volume"/.test(vol)]);
-checks.push(['滑杆默认值 90', /data-act="volume"[^>]*|value="90"/.test(vol) && /value="90"/.test(vol)]);
+const pointer = { pointerId: 7, isPrimary: true, button: 0, buttons: 1, target: head, clientX: 10, clientY: 15, preventDefault() {} };
+head.fire('pointerdown', pointer);
+windowEvents.fire('pointermove', { ...pointer, clientX: 800, clientY: 415 });
+windowEvents.fire('pointermove', { ...pointer, pointerId: 8, buttons: 0 });
+const held = head.captured;
+windowEvents.fire('pointermove', { ...pointer, clientX: 950, buttons: 0 });
+windowEvents.fire('pointermove', pointer);
+checks.push(['移出后松手，回到窗口不再跟随，其他指针不会打断拖动',
+  held === 7 && !head.captured && card.style.left === '790px' && card.style.top === '400px']);
+checks.push(['首次点名音量会滚到音量段', /data-sec="volume"/.test(vol) && cvBody.scrollTop > 100 && cvBody.scrollTop <= 150]);
+const volumeInput = vol.match(/<input [^>]*data-act="volume"[^>]*>/)?.[0] || '';
+checks.push(['音量滑杆 0~100 step5', ['type="range"', 'min="0"', 'max="100"', 'step="5"'].every(s => volumeInput.includes(s))]);
+checks.push(['滑杆默认值 90', volumeInput.includes('value="90"')]);
 checks.push(['文本框 #cv-vol-val', /id="cv-vol-val"/.test(vol)]);
 checks.push(['静音开关 data-act="mute"', /data-act="mute"/.test(vol)]);
 
+const initialTheme = themeButton.title;
+const volumeScroll = cvBody.scrollTop;
+themeButton.onclick();
+const dark = card.getAttribute('data-night') === '' && themeButton.title !== initialTheme &&
+  cvBody.scrollTop === volumeScroll && cvBody.innerHTML === vol;
 const quiet = panelHtml('quiet');
-checks.push(['面板含 data-sec="quiet"', /data-sec="quiet"/.test(quiet)]);
+checks.push(['已打开时跳到勿扰段', /data-sec="quiet"/.test(quiet) && cvBody.scrollTop > 250 && cvBody.scrollTop <= 300]);
+checks.push(['切深色保留表单与滚动位置，重绘后沿用偏好',
+  dark && card.getAttribute('data-night') === '' && store.get('columbina-panel-theme') === 'dark']);
+themeButton.onclick();
+checks.push(['切回浅色，恢复可访问名称', card.getAttribute('data-night') === undefined &&
+  themeButton.title === initialTheme && store.get('columbina-panel-theme') === 'light']);
 checks.push(['勿扰开关 data-act="quiet"', /data-act="quiet"/.test(quiet)]);
 checks.push(['起点 input type=time', /type="time"[^>]*data-act="quiet-start"/.test(quiet)]);
 checks.push(['终点 input type=time', /type="time"[^>]*data-act="quiet-end"/.test(quiet)]);
@@ -412,7 +454,6 @@ async function checkLineSearch() {
   checks.push(['同窗口漏掉抬手时，回到搜索框即恢复结果刷新',
     rows._html.includes('data-idx="1"') && !rows._html.includes('data-idx="0"')]);
 
-  const visibilityListeners = (documentEvents._on.visibilitychange || []).length;
   const beforeClose = rows.htmlWrites;
   panelEl.fire('pointerdown', { target: preview, pointerId: 6, isPrimary: true, button: 0 });
   search.value = 'sing for anyone';
@@ -421,7 +462,7 @@ async function checkLineSearch() {
   windowEvents.fire('blur', {});
   immediateTimers.splice(0).forEach((fn) => fn());
   checks.push(['窗口失焦关闭面板会卸掉可见性监听，晚到的释放定时器不刷新旧结果',
-    (documentEvents._on.visibilitychange || []).length === visibilityListeners - 1 && rows.htmlWrites === beforeClose]);
+    (documentEvents._on.visibilitychange || []).length === beforePanel && rows.htmlWrites === beforeClose]);
 }
 checkLineSearch().catch((error) => {
   console.error(error);

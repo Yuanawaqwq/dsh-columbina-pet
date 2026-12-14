@@ -9,19 +9,9 @@ const client = fs.readFileSync(path.join(root, 'lib', 'client.js'), 'utf8');
 
 const CJK = /[\u4e00-\u9fff]/;
 
-function region(src, start, end, name) {
-	const i = src.indexOf(start);
-	if (i < 0) throw new Error('找不到字典起点：' + name);
-	const j = src.indexOf(end, i);
-	if (j < 0) throw new Error('找不到字典终点：' + name);
-	return src.slice(i, j + end.length);
-}
-
-/** 抽字典里的键（单双引号都认，一行多条也认） */
-function keysOf(block) {
-	const out = new Set();
-	for (const m of block.matchAll(/['"]([^'"\n]{1,40})['"]\s*:/g)) out.add(m[1]);
-	return out;
+const { desktopLabels, webLabels } = require('./_labels.cjs');
+function bilingual({ ja, en }) {
+	return new Set(Object.keys(ja).filter(k => ja[k] && en[k]));
 }
 
 /** 扫源码里 label/hint/children/placeholder 的中文字面量，返回没进字典的 */
@@ -35,14 +25,10 @@ function missing(src, dict) {
 	return miss;
 }
 
-const helperDict = new Set([
-	...keysOf(region(voice, 'var MENU_I18N = {', '\n  };\n', 'MENU_I18N')),
-	...keysOf(region(voice, 'var PANEL_I18N = {', '\n  };\n', 'PANEL_I18N'))
-]);
-const webDict = new Set([
-	...keysOf(region(client, 'const WEB_MENU_I18N = {', '\n};\n', 'WEB_MENU_I18N')),
-	...keysOf(region(client, 'const WEB_MENU_EXTRA_I18N = {', '\n};\n', 'WEB_MENU_EXTRA_I18N'))
-]);
+const desktop = desktopLabels(voice);
+const web = webLabels(client);
+const helperDict = bilingual(desktop);
+const webDict = bilingual(web);
 
 const results = [];
 const helperMiss = missing(voice, helperDict);
@@ -63,6 +49,19 @@ const webmDir = path.join(root, 'assets', 'webm');
 const indexSrc = fs.readFileSync(path.join(root, 'runtime', 'electron-helper', 'voice', 'voice-index.js'), 'utf8');
 const indexMatch = indexSrc.match(/window\.__COLUMBINA_VOICE\s*=\s*([\s\S]*?);\s*$/);
 const bank = indexMatch ? JSON.parse(indexMatch[1]) : { skins: [] };
+// 菜单会省去末尾的省略号，面板与素材自检则使用完整标题。
+const pairs = bank.menu.flatMap(([, entries]) => entries);
+for (const lang of ['ja', 'en']) {
+	const missing = pairs.filter(([key, index]) => {
+		const title = bank.lines[index].label;
+		const expected = desktop[lang][key];
+		return !expected || desktop[lang][title] !== expected ||
+			web.translate(key, lang) !== expected || web.translate(title, lang) !== expected;
+	});
+	results.push([lang + ' 菜单、完整标题和两端译文一致', !missing.length &&
+		new Set(pairs.map(([, index]) => index)).size === bank.lines.length]);
+	if (missing.length) console.log(lang, missing);
+}
 const actionNames = new Set();
 for (const skin of bank.skins || []) {
 	const prefix = skin.poolPrefix || skin.prefix || '';

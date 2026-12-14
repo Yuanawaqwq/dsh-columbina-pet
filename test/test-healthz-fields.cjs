@@ -26,47 +26,53 @@ ok(
   "healthz 载荷里有 helperDisabled（且只有一处）",
 );
 
-/* P3-6：只换 lib/index.js 的半装，靠 buildSha256 看不出来（前后都是新盘哈希），
- * 加一份 client 的哈希后，两边是不是同一批发布才可见。 */
-ok(
-  (src.match(/clientBuildSha: readPackageFileSha\("lib\/client\.js"\),/g) || []).length === 1,
-  "healthz 载荷里有 clientBuildSha（指向 lib/client.js）",
-);
-ok(src.includes("function readPackageFileSha(rel)"), "readPackageFileSha 已定义");
-ok(
-  (src.match(/readPackageFileSha\(/g) || []).length >= 2,
-  "readPackageFileSha 有定义 + 至少一处调用",
-);
+const { siteEntryUrl } = require("../lib/host/http.js");
+const origin = "http://127.0.0.1:7340";
+const webServer = {};
+const host = { webServer, connection: {}, emit(server, event, base, entries) {
+  if (server === webServer && event === "webserver/entry-url" && base === origin + "/")
+    entries.push({ url: base }, { open: true, url: base + "?token=fixture" });
+} };
+ok(siteEntryUrl(host, origin) === origin + "/?token=fixture" &&
+  siteEntryUrl({ connection: { authenticatedUrl: base => base + "/old" } }, origin) === origin + "/old",
+  "网页入口兼容 0.3 的默认打开项和 0.2 的连接服务");
+ok([() => {}, () => { throw Error("no entry"); }, (_, e, b, entries) => entries.push({ open: true, url: "http://other.invalid" })]
+  .every(emit => siteEntryUrl({ ...host, emit }, origin) === origin),
+  "无入口、入口异常或指向其他站点都只保留本机地址");
 
-/* 行为：切片出来实跑——按 mtime+size 缓存、文件不存在回 null。 */
-const start = src.indexOf("const PACKAGE_FILE_SHA = new Map();");
-const fnStart = src.indexOf("function readPackageFileSha(", start);
-const end = src.indexOf("\n}\n", fnStart) + 3;
-if (start < 0 || fnStart < 0 || end <= 3) {
-  console.log("  FAIL 找不到 readPackageFileSha 切片");
-  fail++;
-} else {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-pet-healthz-"));
-  fs.mkdirSync(path.join(tmp, "lib"), { recursive: true });
-  const file = path.join(tmp, "lib", "client.js");
-  fs.writeFileSync(file, "abc");
-  const { readPackageFileSha } = new Function(
-    "join",
-    "statSync",
-    "readFileSync",
-    "createHash",
-    "PACKAGE_ROOT",
-    src.slice(start, end) + "\nreturn { readPackageFileSha };",
-  )(path.join, fs.statSync, fs.readFileSync, crypto.createHash, tmp);
-
-  const sha = crypto.createHash("sha256").update("abc").digest("hex");
-  ok(readPackageFileSha("lib/client.js") === sha, "算出的 sha256 与直接哈希一致");
-
-  fs.writeFileSync(file, "abcd"); // 体积变了 -> 缓存键失效
-  const sha2 = crypto.createHash("sha256").update("abcd").digest("hex");
-  ok(readPackageFileSha("lib/client.js") === sha2, "文件变化后重新计算（缓存会失效）");
-  ok(readPackageFileSha("lib/missing.js") === null, "文件不存在时返回 null 而不是抛错");
-
+const { createBuildInfo } = require("../lib/host/build-info.js");
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-pet-healthz-"));
+try {
+  const write = (file, text) => fs.writeFileSync(path.join(tmp, file), text);
+  fs.mkdirSync(path.join(tmp, "lib", "host"), { recursive: true });
+  fs.mkdirSync(path.join(tmp, "lib", "shared"));
+  write("package.json", '{"version":"1.0.0"}');
+  write("lib/index.js", "entry");
+  write("lib/client.js", "abc");
+  write("lib/host/state.js", "original");
+  const { snapshot } = createBuildInfo(tmp);
+  const activated = snapshot();
+  const sha = text => crypto.createHash("sha256").update(text).digest("hex");
+  ok(activated.buildSha256 === sha("entry") && activated.clientBuildSha === sha("abc") &&
+    activated.hostModulesSha256?.length === 64 && !activated.needsRestart, "保留入口与网页单文件哈希，模块指纹初始一致");
+  write("lib/client.js", "abcd");
+  const web = snapshot();
+  ok(web.clientBuildSha === sha("abcd") && !web.needsRestart, "仅网页更新无需重启宿主");
+  fs.unlinkSync(path.join(tmp, "lib", "client.js"));
+  ok(snapshot().clientBuildSha === null, "网页文件不存在回 null");
+  write("lib/host/state.js", "new");
+  const changed = snapshot();
+  ok(changed.needsRestart && changed.buildSha256 === changed.activatedBuildSha256 &&
+    changed.hostModulesSha256 !== activated.hostModulesSha256 &&
+    changed.activatedHostModulesSha256 === activated.hostModulesSha256, "只替换子模块也会提示重启");
+  write("lib/host/state.js", "original");
+  ok(!snapshot().needsRestart, "恢复原文件后指纹重新一致");
+  write("lib/shared/range.cjs", "range");
+  ok(snapshot().needsRestart, "共享的 CommonJS 模块也参与指纹计算");
+  fs.unlinkSync(path.join(tmp, "lib", "shared", "range.cjs"));
+  write("package.json", '{"version":"1.0.1"}');
+  ok(snapshot().needsRestart && snapshot().activatedVersion === "1.0.0", "纯版本变化也能识别");
+} finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 

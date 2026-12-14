@@ -32,10 +32,9 @@
       return 'clips/';
     }
   })();
-  // 1.1.4 起官方语音外置到 ~/.dsh/columbina-pet/voice/official，包内不再带这个目录，
-  // 所以优先用宿主提供的 HTTP 基准（与 configUrl 同源，走 /voice/official/ 路由）；
-  // 旧版包内相对路径只作为兜底。
+  // 宿主模式沿用状态和偏好的桥接前缀。独立启动保留传入的 HTTP 地址及旧包内目录。
   var OFFICIAL_BASE = (function () {
+    if (typeof BRIDGE !== 'undefined' && BRIDGE) return BASE + '/voice/official/';
     try {
       var cfgUrl = new URLSearchParams(location.search).get('configUrl');
       if (cfgUrl) return new URL('voice/official/', cfgUrl).href;
@@ -56,8 +55,7 @@
     for (var k in failedOfficialFiles) delete failedOfficialFiles[k];
     for (var t in failedOfficialAt) delete failedOfficialAt[t];
   }
-  // 宿主的同源 HTTP 基准（/voice/health、/voice/repair 都挂在这个前缀下）；
-  // OFFICIAL_BASE 已经是 <前缀>/voice/official/，往上退两级回到前缀根。
+  // 自检、修复和原声始终使用同一个通道。
   var API_BASE = (function () {
     try {
       return new URL('../..', OFFICIAL_BASE).href;
@@ -77,7 +75,7 @@
   var WHISPER_MIN_MS = 75000; // 碎碎念间隔（下界）
   var WHISPER_MAX_MS = 150000;// 碎碎念间隔（上界）
   var ANIM_INTERVAL_KEY = 'columbina-voice-anim-interval';
-  // 「动图放完之后再停多久才切下一段」：0 = 放完立即切，60000 = 放完后停满一分钟
+  // 单次动作最短播放时间。0 表示第一遍播完就切换。
   var ANIM_INTERVAL_CHOICES = [0, 1000, 2000, 3000, 5000, 8000, 12000, 20000, 30000, 45000, 60000];
   var animIntervalMs = 2000;
   var RECENT_MAX = 140;       // 记住最近念过哪些，避免重复
@@ -476,19 +474,16 @@
   function lineLocked() { return Date.now() < lineLockUntil; }
   function lockLine(ms) { lineLockUntil = Date.now() + Math.max(0, ms || 0); }
 
-  var fileTimers = [];
-  function clearFileTimers() {
-    for (var i = 0; i < fileTimers.length; i++) clearTimeout(fileTimers[i]);
-    fileTimers = [];
-  }
-
-  function unlockLineIfIdle() {
-    if (!speaking) lineLockUntil = Math.min(lineLockUntil, Date.now());
-  }
+  var silentTimer;
+  var silentTake = 0;
 
   function stopAudio() {
     playToken++;
-    clearFileTimers();
+    clearTimeout(silentTimer);
+    if (silentTake) {
+      endOwnBubble(silentTake);
+      silentTake = 0;
+    }
     if (current) {
       try {
         current.pause();
@@ -616,7 +611,8 @@
     if (speaking && interrupt) stopAudio();
     var audioDur = lineDurOf(line, voiceLang) || 0;
     var subText = subtitleOf(line);
-    var segs = lineSegsOf(line, subLang);
+    var captionLang = subLang;
+    var segs = lineSegsOf(line, captionLang);
     lastText = subText;
     lastAt = Date.now();
     lockLine(audioDur * 1000 + 2600);
@@ -635,6 +631,7 @@
         var settled = false;
         var take = 0;
         var subsStarted = false;
+        var shown = -1;
         var watchdog = null;
         var finish = function (tryClips) {
           if (settled) return;
@@ -644,12 +641,11 @@
           if (owned) {
             speaking = false;
             current = null;
-            clearFileTimers();
           }
           if (owned && tryClips && !subsStarted) {
             /* 仍在同一个队列任务内，只降级一次；不让后来的任务插在原声和切片之间。 */
             resolve(Promise.resolve().then(function () {
-              if (token === playToken) return playLineClips(line, withBubble, shouldSpeak);
+              if (token === playToken) return playLineClips(line, withBubble, shouldSpeak, captionLang);
             }));
           } else resolve();
         };
@@ -661,52 +657,43 @@
           }
           failedOfficialFiles[file] = true;
           failedOfficialAt[file] = Date.now();
-          console.warn('[columbina-playback] official-failed file=' + file + ' reason=' + reason + ' fallback=' + (subsStarted ? 'skipped' : 'check-clips'));
-          endOwnBubble(take);
+          console.warn('[columbina-playback] official-failed file=' + file + ' reason=' + reason + ' fallback=' + (subsStarted ? 'subtitles' : 'check-clips'));
+          // 中途损坏时从当前段接着读，不从头重播；宿主已换气泡时不再抢回来。
+          var resume = shown >= 0 && endOwnBubble(take);
           finish(true);
+          if (resume) showSilentLine(line, shouldSpeak, captionLang, shown);
         };
-        /* 字幕从「真正开始出声」起算：排在队列里那一下可能还没轮到这一句，
-           按入队时刻排定时器会让这一句的字幕提前盖到上一句头上。 */
+        // 按实际播放头找字幕。缓冲不会让文字先跑，前后跳转也只显示落点那一段。
         var startSubs = function () {
-          if (subsStarted || settled) return;
-          subsStarted = true;
-          /* 首片还在缓冲时被重新定位顶掉：别让这一句带着旧城市的字幕开口。
-             先结算放行队列，晚到的 ended/pause/error 由各自的幂等闸挡住。 */
+          if (settled || token !== playToken) return;
           if (typeof shouldSpeak === 'function' && !shouldSpeak()) {
             finish();
             try { audio.pause(); } catch (e) { /* ignore */ }
             return;
           }
-          if (withBubble === false || token !== playToken) return;
-          var weights = segs.map(function (seg) { return Math.max(1, normChars(seg[1])); });
-          var total = weights.reduce(function (a, b) { return a + b; }, 0) || 1;
-          var durMs = audioDur * 1000;
-          var acc = 0;
-          segs.forEach(function (seg, i) {
-            var startMs = (acc / total) * durMs;
-            var lenMs = (weights[i] / total) * durMs;
-            acc += weights[i];
-            var timer = setTimeout(function () {
-              /* 结算后的迟到字幕不许再弹气泡（否则末片会把已收的尾巴重新挂起来） */
-              if (settled || token !== playToken) return;
-              /* 这一句可能已经开口、排下了整串字幕；期间被重定位顶掉时，
-                 后面的定时器不能继续盖新气泡。 */
-              if (typeof shouldSpeak === 'function' && !shouldSpeak()) return;
-              take = showBubble(seg[1], Math.max(1800, Math.round(lenMs) + 800), true) ? ownBubbleTake : 0;
-              /* 末片不按估算段长自己收：缓冲把声音拖长时，字幕要陪到真正结束 */
-              if (i === segs.length - 1 && take) pinBubbleForTail(take);
-            }, Math.round(startMs));
-            fileTimers.push(timer);
-          });
+          delete failedOfficialFiles[file];
+          delete failedOfficialAt[file];
+          subsStarted = true;
+          if (withBubble === false) return;
+          var total = 0;
+          var ends = segs.map(function (seg) { return total += Math.max(1, normChars(seg[1])); });
+          var duration = isFinite(audio.duration) && audio.duration > 0 ? audio.duration : audioDur;
+          function syncSubtitle() {
+            if (settled || token !== playToken) return;
+            if (typeof shouldSpeak === 'function' && !shouldSpeak()) return;
+            var pos = (audio.currentTime || 0) / (duration || 1) * total;
+            var i = 0;
+            while (i < ends.length - 1 && pos >= ends[i]) i++;
+            if (i === shown) return;
+            shown = i;
+            var lenMs = Math.max(0, ends[i] - pos) / total * duration * 1000;
+            take = showBubble(segs[i][1], Math.max(1800, Math.round(lenMs) + 800), true) ? ownBubbleTake : 0;
+            if (i === segs.length - 1 && take) pinBubbleForTail(take);
+          }
+          audio.addEventListener('timeupdate', syncSubtitle);
+          audio.addEventListener('seeked', syncSubtitle);
+          syncSubtitle();
         };
-        /* 真的开口了就把这条文件的失败记录清掉：之后自动播报也能用它（6.2sol 第七批复核第 4 条）。
-           先验这次播放仍然有效：超时结算后迟到的 playing 不能清冷却，否则 30 秒内的自动请求又建音频（第八批复核 5）。 */
-        audio.addEventListener('playing', function () {
-          if (settled || token !== playToken) return;
-          if (typeof shouldSpeak === 'function' && !shouldSpeak()) return;
-          if (failedOfficialFiles[file]) delete failedOfficialFiles[file];
-          if (failedOfficialAt[file]) delete failedOfficialAt[file];
-        }, { once: true });
         audio.addEventListener('playing', startSubs, { once: true });
         audio.addEventListener('ended', function () {
           /* 原声一句一个文件：ended 就是这一句念完了，气泡再陪一会儿再收。
@@ -792,7 +779,27 @@
     return line;
   }
 
-  function playLineClips(line, withBubble, shouldSpeak) {
+  // 索引里的短片 ID 只用于找音频。原声不可用时，按用户选择的字幕语言逐段读。
+  function showSilentLine(line, shouldSpeak, lang, start = 0) {
+    var segments = lineSegsOf(line, lang);
+    var token = playToken;
+    var take;
+    function next(i) {
+      if (token !== playToken || (shouldSpeak && !shouldSpeak())) return;
+      if (i !== start && (take !== ownBubbleTake || getSprite()?.whisperView !== ownBubbleView)) return;
+      var text = segments[i][1];
+      if (!text) return;
+      if (i === start) text = trText('原声暂不可用', lang) + ' · ' + text;
+      var ms = Math.max(2200, Math.min(9200, 900 + text.length * (lang === 'en' ? 65 : 150)));
+      if (!showBubble(text, ms + 300, true)) return;
+      silentTake = take = ownBubbleTake;
+      lockLine(ms + 300);
+      if (i + 1 < segments.length) silentTimer = setTimeout(function () { next(i + 1); }, ms);
+    }
+    next(start);
+  }
+
+  function playLineClips(line, withBubble, shouldSpeak, lang = subLang) {
     if (typeof shouldSpeak === 'function' && !shouldSpeak()) return null;
     var segments = Array.isArray(line.s && line.s.zh) && line.s.zh.length ? line.s.zh : null;
     var hasClip = function (id) { return byId.has(id); };
@@ -800,11 +807,7 @@
       ? segments.some(function (seg) { return (seg[0] || []).some(hasClip); })
       : (line.ids || []).some(hasClip);
     if (!hasMappedAudio) {
-      // 官方台词有些只有字幕分段。原声读不到时保留这句话，避免点了以后没有反馈。
-      var caption = lineTextOf(line, subLang);
-      if (withBubble !== false && caption) {
-        showBubble(caption, Math.max(2400, Math.min(9200, 1500 + caption.length * 130)), true);
-      }
+      if (withBubble !== false) showSilentLine(line, shouldSpeak, lang);
       console.warn('[columbina-playback] no-mapped-clips line=' + line.index);
       return null;
     }
@@ -1062,17 +1065,14 @@
     }
   }
 
-  // ---------- 设置：来自 DSH 设置页（宿主写成 voice-settings.js，这里轮询读） ----------
+  // ---------- 设置：来自 DSH 设置页的默认值与本地偏好 ----------
   //
-  // 真相文件在宿主侧（$DSH_HOME/dsh-pet/columbina-voice.json），宿主顺手镜像成
-  // 同目录的 voice-settings.js。桌宠窗口是 file://、打不通宿主 HTTP，但同目录的
-  // 普通 script 可以动态插入，所以每 15 秒拉一次最新设置，改完不用重启。
+  // 随包的 voice-settings.js 提供默认值。桌面开关、间隔和选句与语言一起保存在本地。
   var SETTINGS_POLL_MS = 15000;
   var SETTINGS_SCRIPT = './voice/voice-settings.js';
   var LOCAL_KEY = 'columbina-voice-local-v1';
   var intervalSec = 90;
   var allowedLines = null;      // null = 全部台词
-  var LOCAL_LANG_KEY = 'columbina-voice-lang-v1';
   var settingsAt = '';          // 远端设置的时间戳
   var localAt = '';             // 菜单里临时改过的时间戳（比远端新时优先）
   var settingsLoading = false;
@@ -1116,9 +1116,7 @@
           menuLang: menuLang,
           panelLang: panelLang,
           scale: scalePref,
-          lines: allowedLines === null ? null : Object.keys(allowedLines).filter(function (k) {
-            return allowedLines[k] === true;
-          }).map(Number),
+          lines: allowedLines === null ? null : Object.keys(allowedLines).map(Number),
           at: localAt,
         }));
       }
@@ -1361,37 +1359,19 @@
     powerTimer = setTimeout(pauseIdleVideos, 30000);
   }
 
-  function readLangPrefs() {
-    try {
-      var raw = window.localStorage && window.localStorage.getItem(LOCAL_KEY);
-      if (!raw) return;
-      var prefs = JSON.parse(raw);
-      voiceLang = normLang(prefs.voiceLang, voiceLang);
-      subLang = normLang(prefs.subLang, subLang);
-      menuLang = normLang(prefs.menuLang, menuLang);
-      panelLang = normPanelLang(prefs.panelLang, panelLang);
-      if (typeof prefs.scale === 'number') scalePref = clampScale(prefs.scale);
-      if (Array.isArray(prefs.lines)) {
-        allowedLines = {};
-        for (var i = 0; i < prefs.lines.length; i++) {
-          var idx = Number(prefs.lines[i]);
-          if (isFinite(idx)) allowedLines[idx] = true;
-        }
-      }
-      if (typeof prefs.at === 'string') localAt = prefs.at;
-    } catch (e) { /* ignore */ }
-  }
-
   function clampInterval(value) {
     var sec = Number(value);
     if (!isFinite(sec)) return 90;
     return Math.min(180, Math.max(60, Math.round(sec)));
   }
 
-  function applySettings(remote) {
+  function applySettings(remote, local = false) {
     if (!remote) return;
-    if (localAt && remote.at && localAt > remote.at) return; // 菜单里刚改过，比远端新
-    settingsAt = typeof remote.at === 'string' ? remote.at : settingsAt;
+    if (local) localAt = typeof remote.at === 'string' ? remote.at : '';
+    else {
+      if (localAt && remote.at && localAt > remote.at) return;
+      settingsAt = typeof remote.at === 'string' ? remote.at : settingsAt;
+    }
     enabled = remote.enabled !== false;
     intervalSec = clampInterval(remote.intervalSec);
     if (remote.voiceLang !== undefined) voiceLang = normLang(remote.voiceLang, voiceLang);
@@ -1424,12 +1404,8 @@
       settingsLoading = false;
       if (script.parentNode) script.parentNode.removeChild(script);
       var remote = window.__COLUMBINA_VOICE_SETTINGS;
-      if (remote) {
-        applySettings(remote);
-        if (whisperTimer === null) scheduleWhisper();
-      } else if (whisperTimer === null) {
-        scheduleWhisper();
-      }
+      applySettings(remote);
+      if (!enabled || whisperTimer === null) scheduleWhisper();
       window.setTimeout(loadSettings, SETTINGS_POLL_MS);
     };
     script.onload = done;
@@ -2148,19 +2124,11 @@
     return skinId;
   }
 
-  /** 2D 动图都只有一两秒：播完立刻换下一段会显得「闪」。
-   *  这里把动画链按住——同一条动图原地循环，等「切换间隔」到了再放行。
-   *  间隔 0 = 放完立即切（就是 dsh-pet 原本的行为）。 */
-  function animIntervalLabel(ms) {
-    if (!(ms > 0)) return '动图放完立即切';
-    var sec = ms / 1000;
-    return '动图放完后 ' + (sec % 1 === 0 ? String(sec) : sec.toFixed(1)) + ' 秒切';
-  }
-
   // ---------- 菜单文案（中 / 日 / 英） ----------
+//#region pet/labels
   var MENU_I18N = {
     ja: {
-      '打开网站': 'サイトを開く', '打开软件': 'アプリを開く', '查看余额': '残高を見る',
+      '打开网站': 'サイトを開く', '打开软件': 'アプリを開く', '查看余额': '残高を見る', '用量中心': '使用量センター',
       '对话': '会話', '回到初始位置': '元の位置に戻す', '重载配置': '設定を再読み込み',
       '真实物理：开': '物理挙動：オン', '真实物理：关': '物理挙動：オフ', '点一下切换': 'クリックで切替',      '设置面板': '設定パネル', '检查、勾选、修复都在这里': 'チェック・選択・修復はここから',
       '显示位置': '表示先', '仅网页': 'ウェブのみ', '仅桌面': 'デスクトップのみ', '两者': '両方', '都不': 'どちらも表示しない',
@@ -2197,7 +2165,7 @@
       '待机动作': '待機モーション', '精选（推荐）': 'おすすめ', '当前形象全部动作': 'このモデルの全動作', '自己选…': '自分で選ぶ', '选择动作…': 'モーションを選ぶ',
     },
     en: {
-      '打开网站': 'Open site', '打开软件': 'Open app', '查看余额': 'Check balance',
+      '打开网站': 'Open site', '打开软件': 'Open app', '查看余额': 'Check balance', '用量中心': 'Usage center',
       '对话': 'Chat', '回到初始位置': 'Back to start', '重载配置': 'Reload config',
       '真实物理：开': 'Physics: on', '真实物理：关': 'Physics: off', '点一下切换': 'Click to toggle',      '设置面板': 'Settings panel', '检查、勾选、修复都在这里': 'Check, pick and repair live here',
       '显示位置': 'Show on', '仅网页': 'Web only', '仅桌面': 'Desktop only', '两者': 'Both', '都不': 'None',
@@ -2240,6 +2208,8 @@
   var PANEL_I18N = {
     ja: {
       "省电模式": "省電力モード",
+      "声音": "音声", "外观": "外観", "素材": "素材", "台词": "台詞", "关闭": "閉じる",
+      "只有一套形象": "モデルは1種類です", "张": "枚", "开始时间": "開始時刻", "结束时间": "終了時刻",
       "语音包与素材": "ボイスパックと素材",
       "自检 / 修复": "チェック／修復",
       "打开面板": "パネルを開く",
@@ -2454,12 +2424,15 @@
       "英语配音": "英語音声",
       "缺少": "不足",
       "修复未完成，仍有语音缺失": "修復が完了していないため、不足しているボイスがあります",
+      "原声暂不可用": "音声を再生できません",
       "暂时无法检查语音包": "現在ボイスパックを確認できません",
       "请求失败：": "リクエスト失敗：",
       "已检查 {when} · 语音包 {v} 段 / 动作 {w} 段 / 表情 {m} 张": "チェック {when} · ボイス {v} 句 / モーション {w} 本 / スタンプ {m} 枚",
     },
     en: {
       '省电模式': 'Power saver',
+      '声音': 'Sound', '外观': 'Look', '素材': 'Assets', '台词': 'Lines', '关闭': 'Close',
+      '只有一套形象': 'One model available', '张': 'images', '开始时间': 'Start time', '结束时间': 'End time',
       '语音包与素材': 'Voice pack & assets',
       '自检 / 修复': 'Check / repair',
       '打开面板': 'Open panel',
@@ -2655,6 +2628,7 @@
       "英语配音": "English",
       "缺少": "Missing",
       "修复未完成，仍有语音缺失": "Repair incomplete. Some audio is still missing.",
+      "原声暂不可用": "Audio unavailable",
       "暂时无法检查语音包": "Unable to check the voice pack right now",
       "请求失败：": "Request failed: ",
       "已检查 {when} · 语音包 {v} 段 / 动作 {w} 段 / 表情 {m} 张": "Checked {when} · {v} voice lines / {w} motion clips / {m} stickers",
@@ -2841,25 +2815,34 @@
     '元素爆发·其三': 'Elemental Burst · 3',
     },
   };
+  // 每个界面只在初始化时合并一次。网页可按自己的交互覆盖少量文案。
+  function petLabels(lang, overrides) {
+    const titles = TITLE_I18N[lang];
+    const table = Object.assign(Object.create(null), MENU_I18N[lang], PANEL_I18N[lang], titles, overrides);
+    // 索引的完整标题可能带省略号，菜单省去它。两种键都指向同一条原有译文。
+    for (const key of Object.keys(titles)) table[key + '…'] ??= titles[key];
+    return table;
+  }
+//#endregion
+  var labelsByLang = { ja: petLabels("ja"), en: petLabels("en") };
 
   function trText(text, lang) {
     if (!text) return text;
     var use = lang || menuLang;
     if (use === 'zh') return text;
-    var table = Object.assign({}, MENU_I18N[use] || {}, PANEL_I18N[use] || {}, (TITLE_I18N && TITLE_I18N[use]) || {});
+    var table = labelsByLang[use];
+    if (!table) return text;
     if (table[text] !== undefined) return table[text];
-    // 「当前：XXX」/「动图放完后 N 秒切」这类带前缀的，逐段替换
+    // 「当前：XXX」这类带前缀的，逐段替换
     if (text.indexOf('当前：') === 0) return (table['当前'] || '当前') + '：' + text.slice(3);
     return text;
   }
 
   function intervalText(ms, lang) {
-    if (lang === 'zh') return animIntervalLabel(ms);
-    var L = MENU_I18N[lang] || {};
-    if (!(ms > 0)) return lang === 'ja' ? 'アニメ終了で即切替' : 'Switch when finished';
+    if (!(ms > 0)) return lang === 'ja' ? 'アニメ終了で即切替' : lang === 'en' ? 'Switch when finished' : '动图放完立即切';
     var sec = ms / 1000;
     var n = sec % 1 === 0 ? String(sec) : sec.toFixed(1);
-    return lang === 'ja' ? 'アニメ終了後 ' + n + ' 秒' : 'Switch ' + n + 's after';
+    return lang === 'ja' ? '最低 ' + n + ' 秒再生' : lang === 'en' ? 'Play at least ' + n + 's' : '至少播放 ' + n + ' 秒';
   }
 
   function scaleText(k, lang) {
@@ -2997,96 +2980,10 @@
 
   function writeAnimInterval(ms) {
     animIntervalMs = Math.max(0, Math.min(60000, Math.round(ms)));
+    var sprite = getSprite();
+    if (sprite && sprite.stopDwell) sprite.stopDwell();
     try { localStorage.setItem(ANIM_INTERVAL_KEY, String(animIntervalMs)); } catch (e) { /* ignore */ }
     return animIntervalMs;
-  }
-
-  function installAnimPacing(sprite) {
-    if (!sprite) return;
-    var proto = Object.getPrototypeOf(sprite);
-    if (!proto || typeof proto.handleEnded !== 'function' || proto.__columbinaPacingPatched) return;
-    var orig = proto.handleEnded;
-    var origPlayOnce = typeof proto.playOnce === 'function' ? proto.playOnce : null;
-
-    function stopPace(self) {
-      if (self.__columbinaPaceTimer) {
-        try { clearInterval(self.__columbinaPaceTimer); } catch (e) { /* ignore */ }
-        self.__columbinaPaceTimer = 0;
-      }
-      var el = self.__columbinaPaceEl;
-      self.__columbinaPaceEl = null;
-      if (el) { try { el.loop = false; } catch (e) { /* 改不回来只多循环一圈 */ } }
-    }
-
-    /** 这条动画从「开始播」就挂上 loop，交给 <video> 自己无缝循环；到点再摘掉 loop，
-     *  这一遍放完会自然触发 ended，由 handleEnded 切下一段。
-     *  以前是 ended 之后 el.currentTime = 0 + play()：每圈都要 seek、重开解码，
-     *  看起来就是「卡一下再接一圈」。循环播放的语义不变，只是不再有那一下卡顿。 */
-    function armPace(self, wait) {
-      stopPace(self);
-      if (!(wait > 0)) return;
-      var el = self.front === 0 ? self.videoB : self.videoA;   // 即将成为前台的那个缓冲
-      if (!el || typeof el.play !== 'function') return;
-      var gen = self.gen;
-      self.__columbinaPaceDone = 0;
-      self.__columbinaPaceEl = el;
-      self.__columbinaPaceUntil = Date.now() + wait;
-      try { el.loop = true; } catch (e) { return; }            // 不支持 loop 就退回老行为
-      self.__columbinaPaceTimer = setInterval(function () {
-        if (self.gen !== gen || self.__columbinaPaceEl !== el) { stopPace(self); return; }
-        if (Date.now() < self.__columbinaPaceUntil) return;
-        // 停留够了：标记这一段，再摘 loop——这一遍放完自然走 ended，交给原逻辑切下一段
-        self.__columbinaPaceDone = gen;
-        stopPace(self);
-        if (self.playback) {
-          var pb = self.playback;
-          self.playback = null;
-          try { self.reportPlayback(pb, 'ended'); } catch (e) { /* ignore */ }
-        }
-      }, 120);
-    }
-
-    proto.handleEnded = function () {
-      var self = this;
-      var wait = Math.max(0, Math.round(animIntervalMs));
-      if (self.__columbinaPaceDone === self.gen) {   // 这一遍是「停够时长」之后自然放完的
-        self.__columbinaPaceDone = 0;
-        return orig.call(self);
-      }
-      if (wait <= 0) return orig.call(self);          // 立即切：原样交给 dsh-pet
-      var now = Date.now();
-      var gen = self.gen;
-      if (self.__columbinaDwellGen !== gen) {         // 这一段第一次播完：开始计它的停留时间
-        self.__columbinaDwellGen = gen;
-        self.__columbinaDwellUntil = now + wait;
-      }
-      if (now >= self.__columbinaDwellUntil) return orig.call(self);   // 停够了，切下一段
-      // 兜底：loop 没挂上（旧素材 / loop 被别处改回来）时，仍用老办法从头重播一遍
-      if (self.playback) {
-        var pb = self.playback;
-        self.playback = null;
-        try { self.reportPlayback(pb, 'ended'); } catch (e) { /* ignore */ }
-      }
-      var el = self.front === 0 ? self.videoA : self.videoB;
-      if (!el) return orig.call(self);
-      try {
-        el.currentTime = 0;
-        var p = el.play();
-        if (p && typeof p.catch === 'function') p.catch(function () { });
-        return undefined;
-      } catch (e) {
-        return orig.call(self);
-      }
-    };
-    if (origPlayOnce) {
-      proto.playOnce = function () {
-        var self = this;
-        var r = origPlayOnce.apply(self, arguments);
-        try { armPace(self, Math.max(0, Math.round(animIntervalMs))); } catch (e) { /* ignore */ }
-        return r;
-      };
-    }
-    proto.__columbinaPacingPatched = true;
   }
 
   /** 换形象：把 sprite.animations 换成这套的树，再从头播一下待机（素材是懒加载的，不用重启桌宠） */
@@ -3109,7 +3006,6 @@
       }
       var idlePool = resolveIdlePool(skin);
       if (idlePool.length) tree.idle = idlePool;
-      installAnimPacing(sprite);
       sprite.animations = tree;
       if (Array.isArray(tree.idle) && tree.idle.length && typeof sprite.playOnce === 'function') {
         try { sprite.playOnce(tree.idle[0]); } catch (e) { /* 素材缺失就只是不播 */ }
@@ -3155,7 +3051,7 @@
     return node;
   }
 
-  /** 「切换间隔」分支：动图放完之后再停多久才切下一段 */
+  /** 「切换间隔」分支：单次动作最短播放时间 */
   function buildAnimIntervalBranch() {
     var items = [];
     for (var i = 0; i < ANIM_INTERVAL_CHOICES.length; i++) {
@@ -3240,77 +3136,118 @@
   // 这里在桌宠页面里直接渲染一个面板，改完写本地偏好，不依赖任何宿主。
   var PANEL_ID = 'columbina-voice-panel';
   var panelEl = null;
-  var panelSection = 'voice';
-  // 面板重渲染时默认留在原地：以前每次重渲染都跳到段首，拖完滑杆/点一下开关面板就自己滚走。
-  // 只有「从菜单明确点名要看某一段」时才置 true，渲染完自动跳过去并复位。
-  var panelJumpSection = false;
   var panelBusy = false;
 
-  function panelStyles() {
-    return [
-      '#' + PANEL_ID + '{position:fixed;inset:0;z-index:2147483000;',
-      'background:transparent;pointer-events:none;font-family:"Microsoft YaHei","PingFang SC","Segoe UI",sans-serif;color:#EFE8FF;',
-      'animation:cv-in .16s ease-out}',
-      '@keyframes cv-in{from{opacity:0}to{opacity:1}}',
-      '#' + PANEL_ID + ' .cv-card{pointer-events:auto;position:absolute;left:8px;top:8px;width:392px;max-height:calc(100vh - 16px);display:flex;flex-direction:column;border-radius:18px;',
-      'background:rgba(24,18,36,.97);border:1px solid rgba(160,132,230,.30);',
-      'box-shadow:0 26px 70px rgba(0,0,0,.52),inset 0 1px 0 rgba(255,255,255,.05);overflow:hidden}',
-      '#' + PANEL_ID + ' .cv-head{display:flex;align-items:center;gap:8px;padding:11px 14px 8px;',
-      'border-bottom:1px solid rgba(160,132,230,.16)}',
-      '#' + PANEL_ID + ' .cv-title{font-size:13.5px;letter-spacing:.04em;color:#F4EEFF;flex:1}',
-      '#' + PANEL_ID + ' .cv-title i{font-style:normal;font-size:10.5px;color:#9C8BC0;margin-left:6px;letter-spacing:0}',
-      '#' + PANEL_ID + ' .cv-x{width:24px;height:24px;border:0;border-radius:8px;background:transparent;color:#B9A9DE;',
-      'font-size:17px;line-height:1;cursor:pointer}',
-      '#' + PANEL_ID + ' .cv-x:hover{background:rgba(255,255,255,.07);color:#fff}',
-      '#' + PANEL_ID + ' .cv-body{padding:2px 14px 8px;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin}',
-      '#' + PANEL_ID + ' .cv-body::-webkit-scrollbar{width:8px}',
-      '#' + PANEL_ID + ' .cv-body::-webkit-scrollbar-thumb{background:rgba(150,124,214,.35);border-radius:8px}',
-      '#' + PANEL_ID + ' .cv-sec{font-size:11px;letter-spacing:.14em;color:#9C8BC0;margin:10px 0 6px}',
-      '#' + PANEL_ID + ' .cv-row{display:flex;align-items:center;gap:8px;padding:5px 0;font-size:12.5px;color:#DCD2F2}',
-      '#' + PANEL_ID + ' .cv-row .cv-lab{flex:1;min-width:74px;color:#CFC3EA}',
-      '#' + PANEL_ID + ' .cv-chips{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}',
-      '#' + PANEL_ID + ' .cv-chip{border:1px solid rgba(160,132,230,.30);background:rgba(255,255,255,.03);',
-      'color:#CBBDEA;border-radius:999px;padding:3.5px 10px;font-size:11px;cursor:pointer;transition:all .12s}',
-      '#' + PANEL_ID + ' .cv-chip:hover{border-color:rgba(201,175,245,.7);color:#fff}',
-      '#' + PANEL_ID + ' .cv-chip.on{background:#C9AFF5;border-color:#C9AFF5;color:#1A1226;font-weight:600}',
-      '#' + PANEL_ID + ' .cv-switch{width:38px;height:21px;border-radius:999px;background:rgba(255,255,255,.12);',
-      'position:relative;cursor:pointer;border:0;transition:background .16s}',
-      '#' + PANEL_ID + ' .cv-switch.on{background:#C9AFF5}',
-      '#' + PANEL_ID + ' .cv-switch span{position:absolute;top:2px;left:2px;width:17px;height:17px;border-radius:50%;',
-      'background:#EFE8FF;transition:transform .16s}',
-      '#' + PANEL_ID + ' .cv-switch.on span{transform:translateX(17px);background:#1A1226}',
-      '#' + PANEL_ID + ' input[type=range]{-webkit-appearance:none;width:132px;height:4px;border-radius:4px;',
-      'background:rgba(201,175,245,.28);outline:0}',
-      '#' + PANEL_ID + ' input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:13px;height:13px;',
-      'border-radius:50%;background:#C9AFF5;cursor:pointer}',
-      '#' + PANEL_ID + ' .cv-val{font-size:11.5px;color:#9C8BC0;min-width:44px;text-align:right}',
-      '#' + PANEL_ID + ' .cv-lines{max-height:150px;overflow-y:auto;border:1px solid rgba(160,132,230,.18);',
-      'border-radius:10px;padding:2px 8px;background:rgba(0,0,0,.16)}',
-      '#' + PANEL_ID + ' .cv-grp{font-size:11px;color:#9C8BC0;padding:6px 0 2px}',
-      '#' + PANEL_ID + ' .cv-line{display:flex;gap:7px;align-items:flex-start;padding:2.5px 0;font-size:12px;',
-      'color:#C9BCE4;cursor:pointer;line-height:1.45}',
-      '#' + PANEL_ID + ' .cv-line input{margin:1px 0 0;accent-color:#C9AFF5;cursor:pointer;flex:0 0 auto}',
-      '#' + PANEL_ID + ' .cv-mini{border:0;background:transparent;color:#9C8BC0;font-size:11px;cursor:pointer;padding:2px 4px}',
-      '#' + PANEL_ID + ' .cv-mini:hover{color:#C9AFF5}',
-      '#' + PANEL_ID + ' .cv-search{width:100%;box-sizing:border-box;margin:6px 0 5px;padding:5px 9px;border-radius:9px;',
-      'border:1px solid rgba(160,132,230,.28);background:rgba(0,0,0,.22);color:#E8DEFF;font-size:11.5px;outline:0}',
-      '#' + PANEL_ID + ' .cv-search:focus{border-color:rgba(201,175,245,.72)}',
-      '#' + PANEL_ID + ' .cv-time{box-sizing:border-box;width:82px;padding:3px 6px;border-radius:8px;font-family:inherit;',
-      'border:1px solid rgba(160,132,230,.28);background:rgba(0,0,0,.22);color:#E8DEFF;font-size:11.5px;outline:0}',
-      '#' + PANEL_ID + ' .cv-time:focus{border-color:rgba(201,175,245,.72)}',
-      '#' + PANEL_ID + ' .cv-hint{flex:1;min-width:86px;text-align:left;font-size:10.5px;color:#8E7FB4}',
-      '#' + PANEL_ID + ' .cv-lines.tall{max-height:210px}',
-      '#' + PANEL_ID + ' .cv-empty{font-size:11px;color:#8E7FB4;padding:6px 2px}',
-      '#' + PANEL_ID + ' .cv-foot{padding:7px 14px 9px;border-top:1px solid rgba(160,132,230,.14);',
-      'font-size:11px;color:#8E7FB4;letter-spacing:.02em}',
-    ].join('');
-  }
+//#region pet/settings
+// 桌面和网页共用视觉样式和跳转目标，各自保留偏好存取与事件绑定。
+const settingsLinks = [
+	["voice", "声音"], ["lang", "语言"], ["scale", "外观"],
+	["assets", "素材"], ["lines", "台词"], ["weather", "天气"]
+];
+
+function jumpToSetting(body, section) {
+	const hit = body.querySelector('[data-wsec="' + section + '"]') || body.querySelector('[data-sec="' + section + '"]');
+	if (hit) body.scrollTop = Math.max(0, hit.parentElement.offsetTop - 10);
+}
+
+const settingsCss = () => `
+${petPanelColors(".cv-settings .cv-card")}
+.cv-settings{display:flex;align-items:center;justify-content:center;position:fixed;inset:0;z-index:2147483000;pointer-events:none;
+	font:13px/1.5 "Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;letter-spacing:normal;text-align:left}
+.cv-settings.cv-web{pointer-events:auto;background:rgba(12,21,48,.42)}
+.cv-settings *{box-sizing:border-box}
+.cv-settings .cv-card{color:var(--ink);pointer-events:auto;position:absolute;display:flex;flex-direction:column;isolation:isolate;
+	width:min(448px,calc(100vw - 24px));max-height:min(672px,calc(100vh - 32px));overflow:hidden;
+	border:1px solid var(--edge);border-radius:21px;background:var(--canvas);box-shadow:0 18px 54px #101d4636;container-type:inline-size}
+.cv-settings .cv-head{display:flex;align-items:center;gap:10px;position:relative;overflow:hidden;flex:none;padding:14px 17px;
+	user-select:none;touch-action:none;cursor:move;background:radial-gradient(ellipse at 80% 0%,#7071bd,transparent 65%),linear-gradient(115deg,#1b2b58,#435aa1);color:white}
+.cv-settings .cv-head:before{content:"";position:absolute;right:37px;top:-6px;width:139px;height:62px;
+	border:1px solid #e0e6ff4a;border-radius:50%;transform:rotate(-28deg);pointer-events:none}
+.cv-settings .cv-theme{margin-left:auto;flex:none;padding:4px;z-index:1;color:#fff2c2;line-height:0}
+.cv-settings .cv-theme:hover{background:#ffffff24;color:#fff}
+.cv-settings .cv-theme svg{width:30px;height:30px;stroke-width:1.5}
+.cv-settings .cv-card:not([data-night]) .cv-theme svg{fill:currentColor}
+.cv-settings .cv-head:focus-within button:focus-visible{outline-color:#fff2c2}
+.cv-settings .cv-title{font-size:17px;font-weight:700;letter-spacing:.02em;z-index:1}
+.cv-settings .cv-sub{display:block;font-size:11px;font-style:normal;font-weight:400;letter-spacing:normal;color:#e2e7ff}
+.cv-settings button,.cv-settings input{margin:0;font:inherit;letter-spacing:normal;line-height:1.4;accent-color:var(--select)}
+.cv-settings button{border:0;border-radius:8px;padding:5px 9px;cursor:pointer;color:var(--link);font-size:12px;font-weight:600;background:transparent}
+.cv-settings button:hover{background:var(--hover);color:var(--link)}
+.cv-settings button:disabled{opacity:.55;cursor:default}
+.cv-settings :is(input,button):focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.cv-settings .cv-x{height:30px;width:30px;flex:none;padding:0;color:#fff;font-size:21px;line-height:1;font-weight:400;margin-left:12px;background:#ffffff14}
+.cv-settings .cv-x:hover{background:#ffffff38;color:white}
+.cv-settings .cv-nav{display:flex;align-items:center;justify-content:space-between;gap:2px;flex:none;padding:5px 10px;background:var(--paper);border-bottom:1px solid var(--edge)}
+.cv-settings .cv-nav button{flex:auto;padding:6px 4px;color:var(--muted)}
+.cv-settings .cv-body{position:relative;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;
+	scrollbar-color:var(--thumb) transparent;padding:12px 14px;overflow-wrap:anywhere;line-height:1.5}
+.cv-settings .cv-block{display:block;padding:10px 14px;background:var(--paper);border-radius:15px;border:1px solid var(--edge)}
+.cv-settings .cv-block+.cv-block{margin-top:10px}
+.cv-settings .cv-sec{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:700;color:var(--ink);margin:0 0 5px}
+.cv-settings .cv-sec:before{content:"";width:4px;height:14px;background:#6379d7;border-radius:4px}
+.cv-settings .cv-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 0;min-height:34px}
+.cv-settings .cv-row>span:first-child{min-width:3em}
+.cv-settings .cv-row>.cv-chips{justify-content:flex-end}
+.cv-settings .cv-chips,.cv-settings .cv-actions{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.cv-settings .cv-chip{border:1px solid var(--edge);background:var(--field);color:var(--muted);font-weight:500}
+.cv-settings .cv-chip.on{background:var(--select);border-color:var(--select);color:#fff;font-weight:600}
+.cv-settings .cv-mini{padding:5px 7px;flex:none}
+.cv-settings .cv-switch{flex:none;width:38px;height:22px;padding:0;border-radius:99px;background:var(--off);
+	position:relative;color:transparent;font-size:0;transition:background .15s}
+.cv-settings .cv-switch:hover{background:#8c9cbf;color:transparent}
+.cv-settings .cv-switch.on{background:var(--select)}
+.cv-settings .cv-switch:before{content:"";display:block;position:absolute;left:3px;top:3px;width:16px;height:16px;
+	border-radius:50%;background:#fff;box-shadow:0 1px 4px #20325d40;transition:transform .15s}
+.cv-settings .cv-switch.on:before{transform:translateX(16px)}
+.cv-settings input[type=range]{flex:1;min-width:32px;max-width:64%;height:18px;cursor:pointer;padding:0}
+.cv-settings .cv-val,.cv-settings .cv-row>input[type=range]+span{color:var(--muted);font-variant-numeric:tabular-nums;text-align:right;font-size:12px}
+.cv-settings .cv-row>input[type=range]+span{min-width:48px;font-weight:600}
+.cv-settings .cv-search,.cv-settings .cv-time{background:var(--field);color:var(--ink);font-size:12px;border-radius:8px;border:1px solid var(--edge);
+	padding:6px 8px;min-width:0}
+.cv-settings .cv-card[data-night] input{accent-color:#a2b6ff}
+.cv-settings .cv-scale{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:4px}
+.cv-settings .cv-scale button{padding-inline:1px;font-variant-numeric:tabular-nums}
+@container (max-width:410px){.cv-settings .cv-scale{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.cv-settings .cv-time{width:104px;height:31px}
+.cv-settings .cv-search{width:100%;flex:1}
+.cv-settings .cv-search::placeholder{color:var(--muted)}
+.cv-settings .cv-hint,.cv-settings .cv-empty{font-size:11.5px;color:var(--muted)}
+.cv-settings .cv-lines{margin:5px 0 1px;padding:4px 6px;max-height:246px;overflow:auto;border:1px solid var(--edge);border-radius:11px;
+	scrollbar-width:thin;scrollbar-color:var(--thumb) transparent}
+.cv-settings .cv-lines .cv-row{padding:0}
+.cv-settings .cv-lines .cv-row:hover,.cv-settings .cv-lines>.cv-line:hover{background:var(--hover);border-radius:7px}
+.cv-settings .cv-grp{font-size:11.5px;font-weight:600;padding:5px;color:var(--muted)}
+.cv-settings .cv-line{display:flex;gap:9px;align-items:center;flex:1;cursor:pointer;margin:0;padding:6px 5px;font-size:12px;color:var(--ink)}
+.cv-settings .cv-line input{flex:none;cursor:pointer;width:14px;height:14px}
+.cv-settings .cv-foot{padding:9px 17px;color:var(--muted);font-size:11.5px;background:var(--paper);border-top:1px solid var(--edge);overflow:auto;max-height:26vh;flex:none}
+.cv-settings .cv-foot button{margin-left:6px}
+@container (max-width:380px){
+	.cv-settings .cv-body{padding:10px 8px}
+	.cv-settings .cv-block{padding:9px 10px}
+	.cv-settings .cv-nav{padding:4px;flex-wrap:wrap}
+	.cv-settings .cv-nav button{font-size:11px}
+	.cv-settings .cv-chip{padding:5px 7px}
+	.cv-settings .cv-row{flex-wrap:wrap;gap:5px}
+	.cv-settings .cv-row>.cv-chips{justify-content:flex-start}
+	.cv-settings .cv-time{padding:5px 3px;width:94px}
+	.cv-settings .cv-head{padding:10px;gap:5px}
+	.cv-settings .cv-theme svg{width:23px;height:23px}
+	.cv-settings .cv-x{margin-left:0}
+}
+@media(prefers-reduced-motion:reduce){.cv-settings .cv-switch,.cv-settings .cv-switch:before{transition:none}}
+@media(max-height:380px){
+	.cv-settings .cv-sub{display:none}
+	.cv-settings .cv-head{padding:5px 12px}
+	.cv-settings .cv-x{margin-left:2px}
+}
+`;
+//#endregion
 
   function ensurePanelStyles() {
     if (document.getElementById('columbina-voice-panel-style')) return;
     var style = document.createElement('style');
     style.id = 'columbina-voice-panel-style';
-    style.textContent = panelStyles();
+    style.textContent = settingsCss();
     document.head.appendChild(style);
   }
 
@@ -3338,10 +3275,10 @@
   }
 
   function skinChips() {
-    if (!skins || skins.length < 2) return '<span class="cv-val">只有一套形象</span>';
+    if (!skins || skins.length < 2) return '<span class="cv-val">' + panelTr('只有一套形象') + '</span>';
     return skins.map(function (s) {
       return '<button class="cv-chip' + (s.id === skinId ? ' on' : '') + '" data-act="skin" data-v="' +
-        s.id + '">' + s.name + '</button>';
+        cvEscape(s.id) + '">' + cvEscape(panelTr(s.name)) + '</button>';
     }).join('');
   }
 
@@ -3358,12 +3295,12 @@
       var title = line.label || lineTextOf(line, subLang);
       var translated = trText(title, lang);
       var text = lineTextOf(line, subLang);
-      var localized = lang !== 'zh' && translated === title && line.t ? (line.t[lang] || '') : '';
+      var localized = lang !== 'zh' && line.t ? (line.t[lang] || '') : '';
       if (query && !translated.toLowerCase().includes(query) && !localized.toLowerCase().includes(query) &&
         !text.toLowerCase().includes(query)) continue;
       var tab = line.tab || '其他';
       if (!groups.has(tab)) groups.set(tab, []);
-      var shown = lang === 'zh' ? title : truncateText(localized || translated, 22);
+      var shown = lang === 'zh' ? title : truncateText(translated === title && localized ? localized : translated, 22);
       var preview = panelTr('试听');
       groups.get(tab).push(
         '<div class="cv-row" style="padding:0"><label class="cv-line" title="' + cvEscape(text) +
@@ -3524,7 +3461,7 @@
 
   function assetsRows() {
     if (!assetsInfo) {
-      var hint = assetsBusy ? panelTr(assetsBusy) + '…' : panelTr('还没检查');
+      var hint = assetsBusy ? panelTr(assetsBusy) + '…' : panelTr(assetsNote ? '暂时无法检查语音包' : '还没检查');
       return '<div class="cv-row"><span class="cv-lab">' + panelTr('状态') + '</span>' +
         '<span class="cv-val" style="flex:1;text-align:left">' + cvEscape(hint) + '</span></div>';
     }
@@ -3534,7 +3471,7 @@
     var voiceSummary = voice.error
       ? panelTr('暂时无法检查语音包')
       : (voice.ready ? panelTr('已就绪') : panelTr('缺失')) +
-        ' · ' + (voice.files || 0) + ' 段 · ' + assetsMb(voice.bytes);
+        ' · ' + (voice.files || 0) + ' ' + panelTr('段') + ' · ' + assetsMb(voice.bytes);
     var rows = [
       '<div class="cv-row"><span class="cv-lab">' + panelTr('语音包') + '</span>' +
         '<span class="cv-val" style="flex:1;text-align:left">' + cvEscape(voiceSummary) + '</span></div>'
@@ -3555,9 +3492,9 @@
     }
     rows.push(
       '<div class="cv-row"><span class="cv-lab">' + panelTr('动作切片') + '</span>' +
-        '<span class="cv-val" style="flex:1;text-align:left">' + (webm.count || 0) + ' 段 · ' + assetsMb(webm.bytes) + '</span></div>',
+        '<span class="cv-val" style="flex:1;text-align:left">' + (webm.count || 0) + ' ' + panelTr('段') + ' · ' + assetsMb(webm.bytes) + '</span></div>',
       '<div class="cv-row"><span class="cv-lab">' + panelTr('表情包') + '</span>' +
-        '<span class="cv-val" style="flex:1;text-align:left">' + (memes.count || 0) + ' 张 · ' + assetsMb(memes.bytes) + '</span></div>'
+        '<span class="cv-val" style="flex:1;text-align:left">' + (memes.count || 0) + ' ' + panelTr('张') + ' · ' + assetsMb(memes.bytes) + '</span></div>'
     );
     return rows.join('');
   }
@@ -3585,28 +3522,51 @@
     } catch (e) { /* 气泡失败不影响结果 */ }
   }
 
-  function assetsFetch(repair) {
-    if (assetsBusy) return;
-    assetsBusy = repair ? '修复中' : '检查中';
+  var assetsEpoch = 0;
+  var assetsPoll;
+  function stopAssetsCheck() {
+    // 关闭面板只停止观察。安装由宿主管理，重开时重新检查。
+    assetsEpoch++;
+    clearTimeout(assetsPoll);
+    assetsBusy = assetsNote = '';
+    assetsInfo = null;
+  }
+
+  async function assetsFetch(repair, polling) {
+    if (assetsBusy && !polling) return;
+    var epoch = assetsEpoch;
+    assetsBusy = repair || polling ? '修复中' : '检查中';
+    assetsInfo = null;
     assetsNote = '';
     refreshAssets();
-    var url = API_BASE + (repair ? 'voice/repair' : 'voice/health');
-    var init = repair ? { method: 'POST', cache: 'no-store' } : { cache: 'no-store' };
-    console.log('[columbina-voice] 素材自检 ->', url);
-    return fetch(url, init).then(function (r) {
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      return r.json();
-    }).then(function (data) {
-      assetsInfo = data || null;
+    try {
+      var response;
+      if (repair) {
+        // 桥接等待 45 秒后返回 502，宿主可能仍在下载。只查进度，不重复 POST。
+        response = await fetch(API_BASE + 'voice/repair', { method: 'POST', cache: 'no-store' }).catch(function () { return null; });
+        if (epoch !== assetsEpoch) return;
+        if (response && response.status === 502) response = null;
+      }
+      if (!response) response = await fetch(API_BASE + 'voice/health', { cache: 'no-store' });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      var data = await response.json();
+      if (epoch !== assetsEpoch) return;
+      if (data && data.busy) {
+        assetsBusy = '修复中';
+        refreshAssets();
+        assetsPoll = setTimeout(function () { assetsFetch(false, true); }, 2000);
+        return;
+      }
       assetsBusy = '';
-      var v = (assetsInfo && assetsInfo.voice) || {};
-      var w = (assetsInfo && assetsInfo.webm) || {};
-      var m = (assetsInfo && assetsInfo.memes) || {};
+      var v = data && data.voice || {};
+      var w = data && data.webm || {};
+      var m = data && data.memes || {};
+      if (!v.error && typeof v.ready === 'boolean') assetsInfo = data;
       var stamp = new Date().toLocaleTimeString('zh-CN', { hour12: false });
-      if (v.error || typeof v.ready !== 'boolean') {
+      if (!assetsInfo) {
         assetsNote = panelTr('暂时无法检查语音包');
         sayQuiet(assetsNote);
-      } else if (repair) {
+      } else if (repair || polling) {
         if (v.ready) clearFailedOfficialFiles();
         var result = v.ready
           ? (data.repaired ? '语音包已修好' : '语音包已齐全')
@@ -3619,53 +3579,71 @@
         });
         sayQuiet('素材自检完成：语音包 ' + (v.files || 0) + ' 段');
       }
-      console.log('[columbina-voice] 素材自检完成', assetsNote);
-      refreshAssets();
-    }).catch(function (err) {
+    } catch (err) {
+      if (epoch !== assetsEpoch) return;
       assetsBusy = '';
       assetsNote = panelTr('请求失败：') + (err && err.message ? err.message : String(err));
-      console.log('[columbina-voice] 素材自检失败', err);
       sayQuiet(panelTr('暂时无法检查语音包'));
-      refreshAssets();
-    });
+    }
+    refreshAssets();
+  }
+
+  function panelSwitch(action, label, on) {
+    return '<button class="cv-switch' + (on ? ' on' : '') + '" data-act="' + action +
+      '" role="switch" aria-checked="' + !!on + '" aria-label="' + cvEscape(panelTr(label)) + '"></button></div>';
   }
 
   function renderPanel() {
     if (!panelEl) return;
     var target = document.getElementById('cv-body');
     if (!target) return;
+    bindPetTheme(panelEl.querySelector('.cv-card'), panelEl.querySelector('.cv-theme'), panelLangNow());
+    panelEl.querySelector('.cv-title').textContent = panelTr('哥伦比娅 · 设置');
+    panelEl.querySelector('.cv-sub').textContent = panelTr('右键桌宠可再次打开');
+    panelEl.querySelector('.cv-foot').textContent = panelTr('改动即时生效 · 只记在本机偏好里');
+    panelEl.querySelector('.cv-x').setAttribute('aria-label', panelTr('关闭'));
+    panelEl.querySelectorAll('[data-jump]').forEach(function (button, i) {
+      button.textContent = panelTr(settingsLinks[i][1]);
+    });
     var keepScroll = target.scrollTop; // 重建会把滚动位置清零，先记下来
     target.innerHTML = [
+      '<section class="cv-block">',
       '<div class="cv-sec" data-sec="voice">' + panelTr('碎碎念') + '</div>',
       '<div class="cv-row"><span class="cv-lab">' + panelTr('开口说话') + '</span>',
-      '<button class="cv-switch' + (enabled ? ' on' : '') + '" data-act="enabled" aria-label="切换"><span></span></button></div>',
+      panelSwitch('enabled', '开口说话', enabled),
       '<div class="cv-row"><span class="cv-lab">' + panelTr('间隔') + '</span>',
-      '<input type="range" min="60" max="180" step="15" value="' + intervalSec + '" data-act="interval">',
+      '<input type="range" aria-label="' + panelTr('间隔') + '" min="60" max="180" step="15" value="' + intervalSec + '" data-act="interval">',
       '<span class="cv-val" id="cv-int-val">' + intervalSec + ' ' + panelTr('秒') + '</span></div>',
+      '</section><section class="cv-block">',
       '<div class="cv-sec" data-sec="volume">' + panelTr('音量') + '</div>',
       '<div class="cv-row"><span class="cv-lab">' + panelTr('音量') + '</span>',
-      '<input type="range" min="0" max="100" step="5" value="' + volumePct() + '" data-act="volume">',
+      '<input type="range" aria-label="' + panelTr('音量') + '" min="0" max="100" step="5" value="' + volumePct() + '" data-act="volume">',
       '<span class="cv-val" id="cv-vol-val">' + volumeLabel() + '</span></div>',
       '<div class="cv-row"><span class="cv-lab">' + panelTr('静音') + '</span>',
-      '<button class="cv-switch' + (mutedPref ? ' on' : '') + '" data-act="mute" aria-label="切换"><span></span></button></div>',
+      panelSwitch('mute', '静音', mutedPref),
+      '</section><section class="cv-block">',
       '<div class="cv-sec" data-sec="quiet">' + panelTr('夜间勿扰') + '</div>',
       '<div class="cv-row"><span class="cv-lab">' + panelTr('勿扰') + '</span>',
-      '<button class="cv-switch' + (quietPref.on ? ' on' : '') + '" data-act="quiet" aria-label="切换"><span></span></button>',
-      '<span class="cv-hint">' + panelTr('这段时间不主动开口（手动点台词照常播）') + '</span></div>',
+      panelSwitch('quiet', '勿扰', quietPref.on),
+      '<div class="cv-hint">' + panelTr('这段时间不主动开口（手动点台词照常播）') + '</div>',
       '<div class="cv-row"><span class="cv-lab">' + panelTr('时段') + '</span>',
-      '<input class="cv-time" type="time" step="60" data-act="quiet-start" value="' + hhmmText(quietPref.start) + '">',
+      '<div class="cv-actions"><input class="cv-time" type="time" aria-label="' + panelTr('开始时间') + '" step="60" data-act="quiet-start" value="' + hhmmText(quietPref.start) + '">',
       '<span class="cv-val" style="min-width:12px">–</span>',
-      '<input class="cv-time" type="time" step="60" data-act="quiet-end" value="' + hhmmText(quietPref.end) + '">',
-      '<span class="cv-hint" id="cv-quiet-val">' + quietLabel() + '</span></div>',
+      '<input class="cv-time" type="time" aria-label="' + panelTr('结束时间') + '" step="60" data-act="quiet-end" value="' + hhmmText(quietPref.end) + '"></div></div>',
+      '<div class="cv-hint" id="cv-quiet-val">' + quietLabel() + '</div>',
+      '</section><section class="cv-block">',
       '<div class="cv-sec" data-sec="lang">' + panelTr('语言') + '</div>',
       '<div class="cv-row"><span class="cv-lab">' + panelTr('配音') + '</span><div class="cv-chips">' + langChips('voice') + '</div></div>',
       '<div class="cv-row"><span class="cv-lab">' + panelTr('字幕') + '</span><div class="cv-chips">' + langChips('sub') + '</div></div>',
       '<div class="cv-row"><span class="cv-lab">' + panelTr('菜单') + '</span><div class="cv-chips">' + langChips('menu') + '</div></div>',
       '<div class="cv-row"><span class="cv-lab">' + panelTr('面板') + '</span><div class="cv-chips">' + langChips('panel') + '</div></div>',
+      '</section><section class="cv-block">',
       '<div class="cv-sec" data-sec="scale">' + panelTr('模型大小') + '</div>',
-      '<div class="cv-row"><div class="cv-chips" style="flex:1;justify-content:flex-start">' + scaleChips() + '</div></div>',
+      '<div class="cv-scale">' + scaleChips() + '</div>',
+      '</section><section class="cv-block">',
       '<div class="cv-sec">' + panelTr('2D live 形象') + '</div>',
       '<div class="cv-row"><div class="cv-chips" style="flex:1;justify-content:flex-start">' + skinChips() + '</div></div>',
+      '</section><section class="cv-block">',
       '<div class="cv-sec" data-sec="idle">' + panelTr('待机动作') + '</div>',
       idleModeRow(),
       '<div class="cv-row"><span class="cv-lab">' + panelTr('当前') + '</span><span class="cv-val" id="cv-idle-count" style="flex:1;text-align:left">' +
@@ -3676,32 +3654,32 @@
       '<button class="cv-mini" data-act="idle-curated">' + panelTr('还原精选') + '</button></div>',
       '<input class="cv-search" id="cv-idle-search" type="text" placeholder="' + panelTr('搜索动作名（呆 / 哭 / 睡觉 …）') + '" value="' + cvEscape(idleFilter) + '">',
       '<div class="cv-lines tall" id="cv-idle-list">' + idleListHTML() + '</div>',
+      '</section><section class="cv-block">',
       '<div class="cv-sec" data-sec="assets">' + panelTr('语音包与素材') + '</div>',
       '<div id="cv-assets">' + assetsRows() + '</div>',
       '<div class="cv-row"><button class="cv-mini" id="cv-assets-check" data-act="assets-check">' + panelTr('检查素材') + '</button>',
       '<button class="cv-mini" id="cv-assets-repair" data-act="assets-repair">' + panelTr('一键修复') + '</button></div>',
       '<div class="cv-row"><span class="cv-lab">' + panelTr('结果') + '</span>' +
         '<span class="cv-val" id="cv-assets-note" style="flex:1;text-align:left">' + panelTr('还没检查过') + '</span></div>',
+      '</section><section class="cv-block">',
       '<div class="cv-sec" data-sec="lines">' + panelTr('原声台词') + '</div>',
       linesBlock(),
+      '</section><section class="cv-block">',
       '<div class="cv-sec" data-sec="weather">' + panelTr('天气') + '</div>',
       '<div class="cv-row"><span class="cv-lab">' + panelTr('城市') + '</span><span class="cv-val" style="flex:1;text-align:left">' +
         cityLabel() + '</span></div>',
       '<div class="cv-row"><button class="cv-chip" data-act="weather-loc">' + panelTr('重新定位') + '</button>',
       '<button class="cv-chip" data-act="weather-today">' + panelTr('播报一次') + '</button></div>',
+      '</section>',
     ].join('');
-    var body = document.getElementById('cv-body');
-    if (body) {
-      if (panelJumpSection) {
-        var sec = body.querySelector('.cv-sec[data-sec="' + panelSection + '"]');
-        var top = sec ? Math.max(0, sec.offsetTop - 6) : 0;
-        body.scrollTop = top;
-        panelJumpSection = false;
-      } else {
-        body.scrollTop = keepScroll;
-      }
-    }
-    if (panelSection === 'assets' && !assetsInfo && !assetsBusy) assetsFetch(false);
+    refreshAssets();
+    target.scrollTop = keepScroll;
+  }
+
+  // 只在打开面板或主动点快捷入口时跳段，修改选项后的重绘保留原位置。
+  function showPanelSection(section) {
+    jumpToSetting(document.getElementById('cv-body'), section);
+    if (section === 'assets' && !assetsInfo && !assetsBusy) assetsFetch(false);
   }
 
   function panelPickLine(idx, on) {
@@ -3709,7 +3687,8 @@
       allowedLines = {};
       for (var i = 0; i < lineList.length; i++) allowedLines[lineList[i].index] = true;
     }
-    allowedLines[idx] = on;
+    if (on) allowedLines[idx] = true;
+    else delete allowedLines[idx];
     var all = true;
     for (var j = 0; j < lineList.length; j++) {
       if (allowedLines[lineList[j].index] !== true) { all = false; break; }
@@ -3774,16 +3753,14 @@
     if (!el) return;
     var act = el.getAttribute('data-act');
     if (act === 'close') { closeSettingsOverlay(); return; }
+    if (act === 'jump') {
+      showPanelSection(el.getAttribute('data-jump'));
+      return;
+    }
     if (act === 'enabled') {
       enabled = !enabled;
       writeLocalPrefs();
-      if (!enabled) {
-        if (whisperTimer) clearTimeout(whisperTimer);
-        whisperTimer = null;
-        nextWhisperAt = 0;
-      } else {
-        scheduleWhisper(intervalMs());
-      }
+      scheduleWhisper(intervalMs());
       renderPanel();
       return;
     }
@@ -3902,11 +3879,7 @@
     }
     if (act === 'lines-all' || act === 'lines-none') {
       if (lineFilter.trim()) return;
-      if (act === 'lines-all') allowedLines = null;
-      else {
-        allowedLines = {};
-        for (var n = 0; n < lineList.length; n++) allowedLines[lineList[n].index] = false;
-      }
+      allowedLines = act === 'lines-all' ? null : {};
       writeLocalPrefs();
       renderPanel();
       return;
@@ -3932,11 +3905,15 @@
 
 
   // 面板打开期间把卡片矩形登记成可点区域：其余透明区继续穿透，不挡桌面/主界面滚动
-  function setPanelBusy(on) {
+  function setPanelBusy(on, dragging) {
     try {
       var sprite = getSprite();
       if (!sprite) return;
-      sprite.settingsPanelOpen = !!on;
+      sprite.panelDragging = !!dragging;
+      if (sprite.settingsPanelOpen !== !!on) {
+        sprite.settingsPanelOpen = !!on;
+        sprite.sendBounds?.(sprite.pos.x, sprite.pos.y);
+      }
       if (typeof sprite.syncInputBusy === 'function') sprite.syncInputBusy();
       else if (typeof sprite.syncInputRegions === 'function') sprite.syncInputRegions();
     } catch (error) {
@@ -3945,106 +3922,8 @@
   }
 
 
-  // 桌宠窗口可能有一截落在屏幕外（宠物贴底时最明显）：卡片按"窗口在屏上的可见部分"定高，
-  // 并把顶部对齐到可见区顶端，避免面板下半截跑到屏幕外面。
-  // 桌宠窗口可能有一截落在屏幕外（宠物贴边时最明显）：卡片按"窗口在屏上的可见矩形"落位，
-  // 横竖都夹在可见区内，避免面板跑到屏幕外被裁掉。
-  function panelVisibleBox() {
-    var inner = Number(window.innerHeight) || 0;
-    var innerW = Number(window.innerWidth) || 0;
-    var sy = Number(window.screenY) || 0;
-    var sx = Number(window.screenX) || 0;
-    var outerH = Number(window.outerHeight) || inner;
-    var outerW = Number(window.outerWidth) || innerW;
-    var scr = window.screen || {};
-    var availH = Number(scr.availHeight) || (sy + outerH);
-    var availW = Number(scr.availWidth) || (sx + outerW);
-    var availTop = Number(scr.availTop) || 0;
-    var availLeft = Number(scr.availLeft) || 0;
-    var chromeH = Math.max(0, outerH - inner);
-    var chromeW = Math.max(0, outerW - innerW);
-    var top0 = Math.max(availTop, sy + chromeH / 2);
-    var bottom1 = Math.min(availTop + availH, sy + outerH - chromeH / 2);
-    var left0 = Math.max(availLeft, sx + chromeW / 2);
-    var right1 = Math.min(availLeft + availW, sx + outerW - chromeW / 2);
-    // 转成窗口内容区局部坐标
-    var localTop = Math.max(4, top0 - sy - chromeH / 2);
-    var localLeft = Math.max(4, left0 - sx - chromeW / 2);
-    var localBottom = Math.min(inner, bottom1 - sy - chromeH / 2);
-    var localRight = Math.min(innerW, right1 - sx - chromeW / 2);
-    return {
-      left: localLeft + 6,
-      top: localTop + 6,
-      width: Math.max(220, localRight - localLeft - 12),
-      height: Math.max(96, localBottom - localTop - 12),
-    };
-  }
-
-  function fitPanelCard() {
-    if (!panelEl) return;
-    var card = panelEl.querySelector('.cv-card');
-    if (!card) return;
-    var box = panelVisibleBox();
-    card.style.left = Math.round(box.left) + 'px';
-    card.style.top = Math.round(box.top) + 'px';
-    card.style.width = Math.round(Math.min(392, box.width)) + 'px';
-    card.style.maxHeight = Math.round(box.height) + 'px';
-  }
-
-  // 窗口被拖动/漫游移动后：只把卡片夹回可见区，不重置用户自己拖好的位置
-  function reclampPanelCard() {
-    if (!panelEl) return;
-    var card = panelEl.querySelector('.cv-card');
-    if (!card) return;
-    var box = panelVisibleBox();
-    var left = parseFloat(card.style.left);
-    var top = parseFloat(card.style.top);
-    if (!isFinite(left)) left = box.left;
-    if (!isFinite(top)) top = box.top;
-    card.style.width = Math.round(Math.min(392, box.width)) + 'px';
-    card.style.maxHeight = Math.round(box.height) + 'px';
-    var maxLeft = box.left + box.width - card.offsetWidth;
-    var room = Math.max(0, box.height - card.offsetHeight);
-    var slack = room >= 24 ? room : Math.min(Math.round(card.offsetHeight / 3), Math.max(24, Math.round(box.height * 0.25)));
-    card.style.left = Math.round(Math.max(box.left, Math.min(left, Math.max(box.left, maxLeft)))) + 'px';
-    card.style.top = Math.round(Math.max(box.top, Math.min(top, box.top + slack))) + 'px';
-  }
-
-  // 标题栏拖拽：在可见区内移动卡片（不改窗口位置）
-  function makeCardDraggable(card) {
-    var head = card.querySelector('.cv-head');
-    if (!head || head.__cvDragBound) return;
-    head.__cvDragBound = true;
-    var drag = null;
-    head.addEventListener('pointerdown', function (event) {
-      if (event.button !== 0) return;
-      if (event.target && event.target.closest && event.target.closest('.cv-x')) return;
-      var rect = card.getBoundingClientRect();
-      drag = { px: event.clientX, py: event.clientY, left: rect.left, top: rect.top };
-      head.setPointerCapture(event.pointerId);
-      event.preventDefault();
-    });
-    head.addEventListener('pointermove', function (event) {
-      if (!drag) return;
-      var box = panelVisibleBox();
-      var maxLeft = box.left + box.width - card.offsetWidth;
-      // 竖直方向：卡片常常和可见区一样高（内容多时），按"整卡平移"算会一格都拖不动。
-      // 这里保证至少 24px 的可拖余量（最多放宽到卡高的 1/3），拖出去的部分由卡片自身滚动兜底。
-      var room = Math.max(0, box.height - card.offsetHeight);
-      var slack = room >= 24 ? room : Math.min(Math.round(card.offsetHeight / 3), Math.max(24, Math.round(box.height * 0.25)));
-      var maxTop = box.top + slack;
-      var nx = Math.max(box.left, Math.min(drag.left + event.clientX - drag.px, Math.max(box.left, maxLeft)));
-      var ny = Math.max(box.top, Math.min(drag.top + event.clientY - drag.py, Math.max(box.top, maxTop)));
-      card.style.left = Math.round(nx) + 'px';
-      card.style.top = Math.round(ny) + 'px';
-    });
-    var stop = function () { drag = null; };
-    head.addEventListener('pointerup', stop);
-    head.addEventListener('pointercancel', stop);
-  }
-  window.__columbinaPanelFit = fitPanelCard;
-
   function closeSettingsOverlay() {
+    stopAssetsCheck();
     if (panelEl && panelEl.__cvCleanup) { try { panelEl.__cvCleanup(); } catch (error) {} }
     if (panelEl && panelEl.parentNode) panelEl.parentNode.removeChild(panelEl);
     panelEl = null;
@@ -4054,21 +3933,22 @@
   }
 
   function openSettingsOverlay(section) {
-    panelSection = section === 'lang' || section === 'scale' || section === 'idle' || section === 'assets' || section === 'volume' || section === 'quiet' ? section : 'voice';
     ensurePanelStyles();
-    if (panelEl) { panelJumpSection = true; renderPanel(); return; }
+    if (panelEl) { renderPanel(); showPanelSection(section); return; }
     panelEl = document.createElement('div');
     panelEl.id = PANEL_ID;
+    panelEl.className = 'cv-settings';
     panelEl.addEventListener('mousedown', function (event) {
       if (event.target === panelEl) closeSettingsOverlay();
     });
     panelEl.innerHTML = [
-      '<div class="cv-card">',
-      '<div class="cv-head"><span class="cv-title">' + panelTr('哥伦比娅 · 设置') + '<i>' + panelTr('右键桌宠可再次打开') + '</i></span>',
-      '<button class="cv-x" data-act="close" aria-label="关闭">×</button></div>',
-      '<div class="cv-body" id="cv-body"></div>',
-      '<div class="cv-foot">' + panelTr('改动即时生效 · 只记在本机偏好里') + '</div>',
-      '</div>',
+      '<div class="cv-card" role="dialog" aria-labelledby="cv-title">',
+      '<div class="cv-head"><div><span class="cv-title" id="cv-title"></span><i class="cv-sub"></i></div>',
+      '<button class="cv-theme" type="button"></button><button class="cv-x" data-act="close">×</button></div>',
+      '<div class="cv-nav">' + settingsLinks.map(function (link) {
+        return '<button data-act="jump" data-jump="' + link[0] + '"></button>';
+      }).join('') + '</div>',
+      '<div class="cv-body" id="cv-body"></div><div class="cv-foot"></div></div>',
     ].join('');
     panelEl.addEventListener('click', panelClick);
     panelEl.addEventListener('input', panelInput);
@@ -4093,16 +3973,9 @@
       if (ev.key === 'Escape') { document.removeEventListener('keydown', onKey); closeSettingsOverlay(); }
     }
     document.addEventListener('keydown', onKey);
-    window.addEventListener('resize', fitPanelCard);
-    var moveTimer = null;
-    window.addEventListener('move', function () {
-      if (moveTimer) clearTimeout(moveTimer);
-      moveTimer = setTimeout(reclampPanelCard, 120);
-    });
-    var cardEl = panelEl.querySelector('.cv-card');
-    if (cardEl) makeCardDraggable(cardEl);
+    var unbindDrag = bindPanelDrag(panelEl.querySelector('.cv-card'), panelEl.querySelector('.cv-head'),
+      function (dragging) { setPanelBusy(true, dragging); });
     setPanelBusy(true);
-    fitPanelCard();
     // 键盘关闭 + 点面板外关闭：桌宠窗口平时不抢焦点，这里只在面板打开期间临时抢一次
     try {
       var bridge = window.petBridge;
@@ -4122,13 +3995,10 @@
       cleanupLinePress();
       document.removeEventListener('pointerdown', outside, true);
       window.removeEventListener('blur', onBlur);
-      window.removeEventListener('resize', fitPanelCard);
+      document.removeEventListener('keydown', onKey);
+      unbindDrag();
     };
-    if (section === 'scale') {
-      var body = panelEl.querySelector('#cv-body');
-      var scaleSec = body && body.querySelector('[data-sec="scale"]');
-      if (scaleSec) scaleSec.scrollIntoView({ block: 'start' });
-    }
+    showPanelSection(section);
   }
 
   /**
@@ -4137,7 +4007,8 @@
    * 内置面板不依赖任何宿主，主题装没装都能开。
    */
   function openSettingsPanel(section) {
-    var target = section === 'lang' || section === 'scale' || section === 'whisper' || section === 'idle' || section === 'assets' || section === 'volume' || section === 'quiet' ? section : 'voice';
+    document.getElementById('columbina-usage')?.close();
+    var target = ['lang', 'scale', 'idle', 'assets', 'volume', 'quiet', 'lines', 'weather'].includes(section) ? section : 'voice';
     try {
       openSettingsOverlay(target);
       return true;
@@ -4408,6 +4279,8 @@
             if (chatAt >= 0) opts.tree.splice.apply(opts.tree, [chatAt + 1, 0].concat(extras));
             else opts.tree = opts.tree.concat(extras);
           }
+          var balanceAt = opts.tree.findIndex(function (n) { return n && n.action === 'show-balance'; });
+          opts.tree.splice(balanceAt + 1, 0, { label: '用量中心', __columbinaUsage: true });
           var tail = [];
           if (branch) tail.push(branch);
           if (whisperBranch) tail.push(whisperBranch);
@@ -4418,6 +4291,11 @@
         if (opts && typeof opts.onAction === 'function') {
           var inner = opts.onAction;
           opts.onAction = function (node) {
+            if (node && node.__columbinaUsage) {
+              if (panelEl) closeSettingsOverlay();
+              openColumbinaUsage({ base: BASE, language: panelLangNow(), onOpen: setPanelBusy });
+              return;
+            }
             if (node && typeof node.__columbinaOpenSettings === 'string') {
               openSettingsPanel(node.__columbinaOpenSettings);
               return undefined;
@@ -4500,13 +4378,7 @@
             if (node && node.__columbinaWhisperToggle) {
               enabled = !enabled;
               writeLocalPrefs();
-              if (!enabled) {
-                if (whisperTimer) clearTimeout(whisperTimer);
-                whisperTimer = null;
-                nextWhisperAt = 0;
-              } else {
-                scheduleWhisper(intervalMs());
-              }
+              scheduleWhisper(intervalMs());
               return undefined;
             }
             if (node && typeof node.__columbinaSkin === 'string') {
@@ -4552,8 +4424,6 @@
             }
             if (node && typeof node.__columbinaAnimInterval === 'number') {
               writeAnimInterval(node.__columbinaAnimInterval);
-              var sp0 = getSprite();
-              if (sp0) { sp0.__columbinaDwellGen = null; }
               return undefined;
             }
             if (node && typeof node.__columbinaInterval === 'number') {
@@ -4663,6 +4533,7 @@
 
   function scheduleWhisper(delay) {
     if (whisperTimer) clearTimeout(whisperTimer);
+    if (!enabled) { whisperTimer = null; nextWhisperAt = 0; return; }
     var ms = typeof delay === 'number' ? delay : intervalMs() + Math.random() * 15000;
     nextWhisperAt = Date.now() + ms;
     whisperTimer = setTimeout(runWhisper, ms);
@@ -4718,7 +4589,7 @@
     return base[Math.floor(Math.random() * base.length)];
   }
 
-  /** 说一句：四成机会念一整句，其余按场合挑一段碎片；先弹字幕再出声 */
+  /** 说一句：完整原声按勾选范围抽取，只有不限定台词的中文模式会混入短片。 */
   function whisper(scene, force) {
     if (!force && inQuietWindow()) return null;   // 夜间勿扰：不主动说话
     if (!force && inWorkStatus()) return null;
@@ -4728,7 +4599,7 @@
     if (normLang(voiceLang, 'zh') !== 'zh') {
       var poolAny = [];
       for (var ai = 0; ai < lineList.length; ai++) {
-        if (lineFileOf(lineList[ai], voiceLang)) poolAny.push(lineList[ai]);
+        if (lineAllowed(lineList[ai]) && lineFileOf(lineList[ai], voiceLang)) poolAny.push(lineList[ai]);
       }
       if (!poolAny.length) return null;
       var anyLine = poolAny[Math.floor(Math.random() * poolAny.length)];
@@ -4858,14 +4729,8 @@
     get nextInMs() { return Math.max(0, nextWhisperAt - Date.now()); },
     setEnabled: function (on) {
       enabled = !!on;
-      if (!enabled) {
-        stopAudio();
-        if (whisperTimer) clearTimeout(whisperTimer);
-        whisperTimer = null;
-        nextWhisperAt = 0;
-      } else {
-        scheduleWhisper();
-      }
+      if (!enabled) stopAudio();
+      scheduleWhisper();
       return enabled;
     },
     speak: function (text) {
@@ -4955,7 +4820,7 @@
 
   // 恢复上次选的形象 / 语言 / 模型大小（桌宠 sprite 可能比本脚本晚初始化，失败就重试几轮）
   readSkinPref();
-  readLangPrefs();
+  applySettings(readLocalPrefs(), true);
   readVolumePrefs();
   readQuietPrefs();
   readPowerPrefs();
@@ -4979,7 +4844,7 @@
     setTimeout(function () { restoreSkin(tries + 1); }, 500);
   })(0);
 
-  // 先读一次设置（宿主镜像的 voice-settings.js），读完再排第一句；读不到就用默认值
+  // 先按本地开关安排首句，再检查随包默认值。
   scheduleWhisper(12000 + Math.random() * 10000); // 启动后先安静一会儿再说第一句
   loadSettings();
   console.info(

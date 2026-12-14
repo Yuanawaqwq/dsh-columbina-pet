@@ -18,7 +18,9 @@ function check(name, cond, extra) {
 // 1. 两端挂起时长一致，先 5 秒；宿主上限仍是 10 秒
 check('网页长轮询挂起 5 秒', /const STATE_WAIT_MS = 5e3;/.test(client));
 check('桌面长轮询挂起 5 秒', /const STATE_WAIT_MS = 5000;/.test(constants));
-check('宿主上限仍是 10 秒', /const MAX_STATE_WAIT_MS = 10 \* 1e3;/.test(read('lib/index.js')));
+const { parseStateWaitQuery } = require('../lib/host/state.js');
+check('宿主接受 10 秒，拒绝超过上限的等待',
+  parseStateWaitQuery('0', '10000').timeoutMs === 10000 && parseStateWaitQuery('0', '10001').kind === 'error');
 
 // 2. 桌面单拍有硬预算，桥接回调丢失时不干等 45 秒
 check('桌面单拍硬预算 = 挂起 + 5 秒', /const STATE_POLL_HARD_MS = STATE_WAIT_MS \+ 5000;/.test(constants));

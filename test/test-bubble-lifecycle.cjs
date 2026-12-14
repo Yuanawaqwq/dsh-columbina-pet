@@ -77,6 +77,38 @@ sprite.whisperView = { v: 4 };
 lateTail.fn();
 check('到点前换了 view 就不收别人的气泡', sprite.whisperOn === true && sprite.renders === 1);
 
+// 用真实的窗口与工作区交集，重放桌面实测的排版尺寸（均为 CSS 像素）。
+const helper = name => fs.readFileSync(path.join(root, 'runtime/electron-helper', name), 'utf8');
+const PetSprite = require('node:vm').runInNewContext(helper('shared-core.js') +
+	'\nconst S = PetShared;\n' + helper('sprite.js') + '\nPetSprite;', {
+	navigator: {}, VIEW: { x: -2048, y: 0 }, WORK_AREAS: [{ x: 0, y: 0, width: 2048, height: 1223 }],
+});
+const pet = Object.assign(Object.create(PetSprite.prototype), {
+	size: 462, halfW: 231, halfH: 130, winH: 282, margin: { l: 231, t: 231, r: 231, b: 231 },
+	pos: { x: 320, y: 470 },
+});
+function placement(w, h, tail = 8) {
+	const area = pet.visibleClampRect();
+	const { x, y, below, scale } = pet.bubblePlacement(area, { w, h, tail });
+	const fits = x - w * scale / 2 >= area.x && x + w * scale / 2 <= area.x + area.w &&
+		y - (h + (below ? tail : 0)) * scale >= area.y && y + (below ? 0 : tail) * scale <= area.y + area.h;
+	return { fits, below, scale };
+}
+const tall = placement(258, 297);
+check('169 字气泡原先顶边为 -16，调整后在窗口内并保持字号', tall.fits && tall.scale === 1);
+pet.pos = { x: -120, y: 0 };
+const top = placement(258, 71);
+check('贴顶并靠左时避开工作区外的透明余量，含尾巴完整', top.fits && top.below && top.scale === 1);
+pet.pos = { x: 1554, y: 931 };
+const home = placement(258, 71);
+check('回到角落后恢复头顶位置', home.fits && !home.below && home.scale === 1);
+Object.assign(pet, { size: 180, halfW: 90, halfH: 51, winH: 110, pos: { x: 320, y: 0 },
+	margin: { l: 90, t: 354, r: 90, b: 354 } });
+const small = placement(348, 260, 12);
+check('小宠物固定大字号时优先在下方显示', small.fits && small.below && small.scale === 1);
+const oversized = placement(440, 820, 12);
+check('可见空间仍不足时只缩放该气泡', oversized.fits && oversized.scale > 0 && oversized.scale < 1);
+
 deadline.disarm();
 const bad = results.filter((r) => !r.ok);
 require('./_done.cjs')(results.length - bad.length, bad.length);

@@ -230,22 +230,8 @@ function walk(nodes, out, p){
 
 // ---- 词典里的中文源串：节点文本等于其中任何一个，说明该处没翻 ----
 function zhKeys() {
-  const out = new Set();
-  const jaValue = {};
-  ['var MENU_I18N = ', 'var PANEL_I18N = ', 'var TITLE_I18N = '].forEach(function (prefix) {
-    const at = src.indexOf(prefix);
-    if (at < 0) return;
-    let i = src.indexOf('{', at), depth = 0, quote = null, end = -1;
-    for (let j = i; j < src.length; j++) {
-      const c = src[j];
-      if (quote) { if (c === '\\') j++; else if (c === quote) quote = null; continue; }
-      if (c === '"' || c === "'" || c === '\'') { quote = c; continue; }
-      if (c === '{') depth++;
-      else if (c === '}') { depth--; if (depth === 0) { end = j + 1; break; } }
-    }
-    const obj = new Function('return (' + src.slice(i, end) + ');')();
-    Object.keys(obj.ja || {}).forEach(function (k) { out.add(k); jaValue[k] = obj.ja[k]; });
-  });
+  const { ja: jaValue } = require('./_labels.cjs').desktopLabels(src);
+  const out = new Set(Object.keys(jaValue));
   // 语言名 / 素材名这类本来就不该翻的键
   ['English', '中文', '日本語', '2D Live モデル'].forEach(function (k) { out.delete(k); });
   // 日文里写法本就相同的键（字幕 / 音量 / 音声 之类）不算没翻

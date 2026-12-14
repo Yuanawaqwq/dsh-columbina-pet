@@ -1,5 +1,17 @@
 # 更新日志
 
+## 1.3.0 — 2026-12-14
+
+- **用量中心（新）**：桌面与网页均可从右键菜单打开，共用一个宿主统计与本地账本。用户总览支持今天、近 7 天、本月、全部，显示 Token、调用次数、活跃会话、缓存命中率与按天／小时的使用节奏；用量账本默认按会话与轮号合并，可展开到每次请求、切换按请求视图、按模型或来源筛选。本地实时统计默认关闭，可按配置独立开启、暂停或清除，每份最多 5,000 笔；「统计本地历史」经 DSH `sessionQuery` 读取当前会话，跳过分支继承前缀，只在内存中保留用量字段，并与实时账本去重。内置 DeepSeek 直连 Flash / V4 Pro 分时参考价，也支持按每百万 Token 手动填写人民币单价；只做估算，不推算套餐额度。余额聚合改为整数分相加。核心实现见 `lib/host/usage.js`、`usage-ledger.js`、`usage-history.js`、`lib/host/conversation.js` 与 `runtime/electron-helper/usage.js`。
+- **设置面板与主题**：桌面与网页面板共用标题栏拖动、浅色／深色主题与六个顶部快捷入口（声音、语言、外观、素材、台词、天气），主题按端各自记忆。桌宠窗口只在面板打开期间借用工作区，松手、失焦或隐藏即停止拖动。实现见 `runtime/electron-helper/voice/voice.js`、`usage.js`、`sprite.js` 与 `lib/client.js`。
+- **动作切换与播放**：两端的单次动作定时器改为在前台视频真正就绪后计时，到点只解除循环，当前这一遍播完再切；换源时旧片尾不再推进随机动作，新素材失败只在上一段确已结束时补一次自动切换，兜底重播不再提前发 `ended`，工作结束会同步释放等待。实现见 `runtime/electron-helper/sprite.js`、`events.js`、`lib/client.js` 与 `test/test-anim-dwell.cjs`。
+- **DSH 0.3.0-rc.2 兼容**：`package.json` 的 `dsh.compatibility.dshReleases` 标记 `0.3.0-rc.2: compatible`，9 个 DSH peer 范围追加 `|| 0.3.0-rc.2`，三语 README 的环境表与徽章同步，`test/test-dsh-compat.cjs` 4 条断言。主路由与 legacy 路由显式 `auth: "anonymous"`，修复匿名健康检查、配置读取与广播脚本在 RC2 下可能 401；跨站写仍由 `crossSiteWriteBlocked` 拦截。
+- **配置安全与并发**：`stripJsonc()` 改为字符串感知状态机，字符串中的 `//`、`/* */` 不再被吞；不可解析配置返回 409 并需 `force` 确认才覆盖，不再静默回退默认值。新增 `lib/host/config-io.js`：按路径的进程内串行队列、跨进程锁文件与临时文件原子替换，接入 `/config` 与 `/pet-display`；忙返回 503 `ECONFIGBUSY`。配置路由拆分请求体校验与 I/O 错误，磁盘／权限失败返回 500 而非 `invalid JSON body`。菜单被同 owner 覆盖时立即唤醒等待中的长轮询。
+- **语音包来源与安装**：`lib/voice-pack.js` 的 `VOICE_PACK_SOURCES` 统一维护安装与预检的两套镜像顺序；显式自备的 `DSH_VOICE_PACK_URL` / `DSH_VOICE_CHECK_URL` 失败不再回退公共镜像，错误与进度只显示来源名称，不泄露私有地址或查询串。外置语音包仍是 v1.2.11 的 231 轨归档，哈希与大小不变。
+- **内部结构**：`lib/index.js` 拆分出配置、偏好、动作播放、余额、诊断、用量等宿主模块，新增宿主模块指纹 `hostModulesSha256`（保留原入口 `buildSha256`）；`scripts/check-runtime.mjs` 检查网页共享段与桌面实现一致，`npm run sync:shared` 才写入。桌面与网页继续共用一份宿主路由和偏好契约。
+- **文档与预览**：三语 README 同步新版界面预览：重制桌面模式、右键菜单与六页签设置面板，新增用量中心、语音包与素材页预览，保留四套 live 形象展示。
+- **验证与升级**：33 个测试文件、1615 条断言；Node 22.12.0 / 24.12.0、`check-runtime`、真实 DSH 0.3.0-rc.2 宿主集成、RC2 隔离安装、打赏／用量事件链与桌面 125% / 150% 布局均通过。升级后请完整退出并重新打开 DSH，原有配置、偏好和语音库保留。
+
 ## 1.2.11
 
 - 新增「关于桑多涅·发条其三」。桌面和网页均可搜索、试听 77 句中、日、英原声。「其三」排在「其二」之后，原有台词编号和自选列表不变。

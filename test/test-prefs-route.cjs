@@ -1,10 +1,7 @@
 // 第二十批：宿主 /voice-prefs 路由行为（真实分支 + 内存 fs）：契约协商、版本随偏好原子落盘、迟到拒绝、先校验后迁移
-const fs = require('fs');
-const path = require('path');
-const root = path.join(__dirname, '..');
-const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8').replace(/\r\n/g, '\n');
+const { join } = require('node:path');
+const { createVoicePrefsHandler } = require('../lib/host/voice-prefs.js');
 const deadline = require('./_deadline.cjs');
-const host = read('lib/index.js');
 
 deadline.arm(20000, 'prefs-route 用例（有 Promise 没结算）');
 const results = [];
@@ -12,11 +9,6 @@ function check(name, cond, extra) {
 	results.push({ name, ok: !!cond });
 	console.log((cond ? 'PASS ' : 'FAIL ') + name + (extra ? ' — ' + extra : ''));
 }
-
-const start = host.indexOf('const newStoreEpoch = () => {');
-const helpersEnd = host.indexOf('const handlePetRoute = async (', start);
-check('能切出 voice-prefs 处理器', start > 0 && helpersEnd > start, `${start}/${helpersEnd}`);
-const helpers = host.slice(start, helpersEnd);
 
 const makeFs = () => {
 	const files = new Map();
@@ -54,19 +46,10 @@ const makeFs = () => {
 
 const routeCache = new WeakMap();
 const callRoute = (fsx, opts) => {
-	/* 同一个文件系统复用同一份宿主模块状态：宿主模块级状态（实例号、空库代次、换库换号）
-	 * 在 process 生命周期里只初始化一次，所以这里也要只执行一次函数体、把派发器缓存下来 */
+	// 同一个内存文件系统代表一次宿主激活，保留实例号和失效标记。
 	let dispatch = routeCache.get(fsx);
 	if (!dispatch) {
-		const build = new Function('join', 'dirname', 'readFileSync', 'writeFileSync', 'mkdirSync', 'renameSync', 'unlinkSync', 'randomUUID', 'createHash',
-			'VOICE_EXTERNAL_DIR', 'normalizeVoiceLang', 'normalizePanelLang',
-			helpers + '\nreturn handleVoicePrefsRoute;');
-		dispatch = build(
-			(...a) => a.join('/'), (p) => p.slice(0, p.lastIndexOf('/')),
-			fsx.readFileSync, fsx.writeFileSync, fsx.mkdirSync, fsx.renameSync, fsx.unlinkSync,
-			opts.randomUUID || require('node:crypto').randomUUID, require('node:crypto').createHash,
-			'/base', () => void 0, () => void 0
-		);
+		dispatch = createVoicePrefsHandler('/base', { files: fsx, uuid: opts.randomUUID });
 		routeCache.set(fsx, dispatch);
 	}
 	return dispatch(opts.rest || 'voice-prefs', opts.method || 'GET', opts.body === void 0 ? null : opts.body,
@@ -74,8 +57,18 @@ const callRoute = (fsx, opts) => {
 };
 const get = (fsx, url) => callRoute(fsx, { method: 'GET', url });
 const post = (fsx, body, url) => callRoute(fsx, { method: 'POST', body: JSON.stringify(body), url });
-const PREF = '/base/prefs.json';
-const SEQ = '/base/prefs.seq.json';
+const PREF = join('/base', 'prefs.json');
+const SEQ = join('/base', 'prefs.seq.json');
+
+// 保存后读回真实宿主的归一化结果，面板语言空串表示跟随菜单。
+const languages = makeFs();
+post(languages, { intervalSec: 59, panelLang: 'ja', voiceLang: 'en' });
+const first = get(languages).obj;
+post(languages, { intervalSec: 181, panelLang: '', voiceLang: 'xx' });
+const second = get(languages).obj;
+check('间隔限制在 60–180 秒，语言能切换或跟随，未知语言不覆盖原值',
+	first.intervalSec === 60 && first.panelLang === 'ja' && second.intervalSec === 180 &&
+	second.panelLang === '' && second.voiceLang === 'en');
 
 // ---------- 1. 读侧：契约协商与四态 ----------
 const m1 = makeFs();
@@ -85,6 +78,11 @@ check('新客户端拿信封：首次配置回 missing', missing && missing.obj 
 const bareMissing = get(m1, '/dsh-columbina-pet-7340/voice-prefs');
 check('旧客户端继续拿裸对象：首次配置回 {}', bareMissing && bareMissing.obj && JSON.stringify(bareMissing.obj) === '{}',
 	JSON.stringify(bareMissing && bareMissing.obj));
+
+const denied = makeFs();
+denied.readFileSync = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };
+const unreadable = get(denied, '/dsh-columbina-pet-7340/voice-prefs?contract=2');
+check('读权限不足不会被认作空库或坏 JSON', unreadable.obj.status === 'read_error' && !unreadable.obj.ok && !denied.calls.write);
 
 const m2 = makeFs();
 m2.files.set(PREF, JSON.stringify({ enabled: false, prefsRev: 2 }));

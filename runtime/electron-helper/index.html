@@ -73,6 +73,7 @@
         position: absolute;
         left: 50%;
         transform: translateX(-50%);
+        transform-origin: center bottom;
         bottom: calc(100% - var(--pet-size, 462px) * 0.108);
         width: max-content;
         /* 钉死 content-box：本文件全局设了 border-box，那会让 min/max-width 把内边距也算进去，
@@ -125,6 +126,10 @@
         border-top-color: rgba(255, 255, 255, 0.92);
         border-bottom: none;
       }
+      .pet-bubble.is-below::after {
+        bottom: 100%;
+        transform: translateX(-50%) rotate(180deg);
+      }
       .pet-bubble.is-on {
         opacity: 1;
       }
@@ -133,7 +138,8 @@
       .pet-bubble.is-whisper {
         font-size: calc(var(--f) * 0.7473);
         min-width: calc(var(--f) * 2.1978);
-        max-width: min(calc(var(--f) * 10.989), 100%);
+        /* 固定大字号配小宠物时，可借用左右透明余量，先让长段少折几行。 */
+        max-width: min(calc(var(--f) * 10.989), max(100%, calc(var(--pet-size) * 2 - var(--f) * 1.3186 - 12px)));
       }
       .pet-bub-row {
         display: flex;
@@ -269,6 +275,7 @@
     <!-- 哥伦比娅 · 原声语音 sidecar：不改 dsh-pet 本体逻辑，只盯头顶气泡 `.pet-bubble.is-on`，
          用 voice-index.js 里的 1328 段切片挑 1–2 段播出来；代码/命令/低置信度静默。
          卸载：删掉下面两行与 voice/ 目录，或还原 index.html.bak-columbina-voice。 -->
+    <script src="./usage.js"></script>
     <script src="./voice/voice-index.js"></script>
     <script src="./voice/voice.js"></script>
   </body>

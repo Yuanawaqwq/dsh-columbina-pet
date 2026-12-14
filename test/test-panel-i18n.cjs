@@ -108,12 +108,7 @@ check(
   /function clampInterval\(value\)\s*\{[\s\S]{0,200}?Math\.min\(180, Math\.max\(60/.test(voiceSrc),
 );
 
-// 5) panelJumpSection 默认不跳段
-check('panelJumpSection 默认 false', /var panelJumpSection = false;/.test(voiceSrc));
-check(
-  '菜单点名时才跳段',
-  /panelJumpSection = true; renderPanel\(\); return;/.test(voiceSrc),
-);
+// 5) 首开定位、再次跳转与重绘留在当前位置由 test-voice-panel.cjs 实跑。
 
 // 6) 托盘三语
 check('托盘有三语表', /TRAY_I18N = \{/.test(mainSrc) && /ja:\s*\{[^}]*デスクトップのみ/.test(mainSrc));
@@ -157,12 +152,6 @@ check('桌面向宿主只发这次单独改动的语言字段',
     ['/api/voice-prefs', { menuLang: 'ja' }], ['/api/voice-prefs', { panelLang: 'en' }],
   ]));
 
-// 9) 宿主 /voice-prefs 的 intervalSec 夹取与 UI 对齐 60–180
-check(
-  '宿主夹取 intervalSec 60–180',
-  /Math\.min\(180, Math\.max\(60, Math\.round\(payload\.intervalSec\)\)\)/.test(indexSrc),
-);
-
 // 10) 字典尾部没有 ',},' 的仓促排版
 check('字典尾部排版整齐', !clientSrc.includes('",},') && !voiceSrc.includes('",},'));
 // 7) display-changes.ndjson 有轮转 + 冷启动只读尾部
@@ -185,7 +174,8 @@ check('卡片把保存恢复草稿的回调传给面板',
 
 // Render the production panel with real translations and controlled hook state.
 {
-  const cssStart = clientSrc.indexOf('const WS_CSS =');
+  const cssStart = clientSrc.indexOf('//#region pet/settings');
+  const theme = clientSrc.slice(clientSrc.indexOf('//#region pet/panel-theme'), clientSrc.indexOf('//#region pet/usage'));
   const i18nStart = clientSrc.indexOf('const WEB_MENU_I18N =');
   const i18nEnd = clientSrc.indexOf('const WEB_VOICE_API =', i18nStart);
   const imeStart = clientSrc.indexOf('function isImeComposing(');
@@ -196,7 +186,7 @@ check('卡片把保存恢复草稿的回调传给面板',
     'webArchivedDraftCount', 'webRestoredPendingCount', 'readWebVolume', 'readWebQuiet',
     'readWebIdle', 'webHm',
     clientSrc.slice(imeStart, imeEnd) + '\n' + clientSrc.slice(i18nStart, i18nEnd) + '\n' +
-      clientSrc.slice(cssStart, panelTo) + '\nreturn makeWebSettingsPanel;',
+      theme + clientSrc.slice(cssStart, panelTo) + '\nreturn makeWebSettingsPanel;',
   )(new Set(), () => '', () => busy, { saving: 0 }, () => 0, () => 0,
     () => ({ volume: 1 }), () => ({ on: false }), () => ({}), () => '00:00');
 
@@ -237,6 +227,25 @@ check('卡片把保存恢复草稿的回调传给面板',
   const button = (nodes, text) => find(nodes, 'button', (props) => props.children === text);
   const allButtons = (nodes) => nodes.filter((n) => n.type === 'button' && n.props.children === 'Select all').length;
   const initial = render();
+  const body = find(initial, 'div', p => p.className === 'cv-body');
+  const shortcuts = initial.filter(n => n.props['data-jump']);
+  const headings = initial.filter(n => n.props['data-wsec']).map(n => n.props['data-wsec']);
+  const scroller = {
+    scrollTop: 0,
+    querySelector(selector) {
+      const i = headings.findIndex(id => selector === '[data-wsec="' + id + '"]');
+      return i < 0 ? null : { parentElement: { offsetTop: i * 100 } };
+    },
+  };
+  body.props.ref.current = scroller;
+  check('六个快捷入口能定位到对应区域，不改偏好',
+    shortcuts.map(n => n.props['data-jump']).join() === 'voice,lang,scale,assets,lines,weather' &&
+    shortcuts.every(n => {
+      scroller.scrollTop = -1;
+      n.props.onClick();
+      const top = headings.indexOf(n.props['data-jump']) * 100;
+      return scroller.scrollTop >= 0 && Math.abs(scroller.scrollTop - top) < 30;
+    }) && patches.length === 0);
   search(initial).props.onChange({ target: { value: '  EYE MASK  ' } });
   let nodes = render();
   const previews = nodes.filter((n) => n.type === 'button' && n.props.children === 'Preview');

@@ -23,8 +23,8 @@ check('切出的源码含热身与周期两段', schedSrc.indexOf('wvWarmupRef.c
 	schedSrc.indexOf('webAutoVoice("interval"') > 0);
 
 // 统一资格判断：排程夹具要把生产那一段一起切出来跑（6.2sol 第二十五批复核 P2-3）
-const allowedStart = client.indexOf('const webVoiceEnabled = () => {');
-const allowedEnd = client.indexOf('/** 页面级还有没有未确认的字段', allowedStart);
+const allowedStart = client.indexOf('const webPendingVoiceSwitch =');
+const allowedEnd = client.indexOf('const webPrefsHasPending =', allowedStart);
 check('能切出自动语音的统一资格', allowedStart > 0 && allowedEnd > allowedStart, `${allowedStart}/${allowedEnd}`);
 const allowedSrc = client.slice(allowedStart, allowedEnd);
 
@@ -398,7 +398,6 @@ async function withWarmup(fn) {
 		const gestureSrc = client.slice(gStart, gEnd);
 		const gestureFull = allowedSrc + '\n' + gestureSrc;
 		check('手势补播复用统一资格并核了就绪', /webAutoVoiceAllowed\(\)/.test(gestureFull) && /wvLoadedRef\.current/.test(gestureFull));
-		check('统一资格里核了共享关闭与暂停', /pend\.enabled === false/.test(gestureFull) && /saved\.enabled === false/.test(gestureFull) && /autoPaused/.test(gestureFull));
 		const runGesture = (enabled, loaded, blocked, autoPaused, sharedIn) => {
 			const calls = [];
 			const blockedRef = { current: blocked };
@@ -421,6 +420,8 @@ async function withWarmup(fn) {
 		check('读失败暂停时点按也不补播（6.2sol 第十八批复核 P2-5）', g5.calls.length === 0, `calls=${g5.calls.length}`);
 		const g6 = runGesture(true, true, true, false, { autoPaused: false, lastSaved: { enabled: false } });
 		check('别页确认关闭后本卡点按不补播（6.2sol 第二十五批复核 P2-3）', g6.calls.length === 0 && g6.blocked === false, `calls=${g6.calls.length}`);
+		const previousStore = { storeEpoch: 'new', pendingStore: { enabled: 'old' }, pendingValues: { enabled: false } };
+		check('另一库未确认的关闭不拦当前库补播', runGesture(true, true, true, false, previousStore).calls.length === 1);
 		const g7 = runGesture(true, true, true, false, { autoPaused: false, pendingValues: { enabled: false } });
 		check('本卡有待确认的关闭时点按也不补播（同批复核 P2-3）', g7.calls.length === 0 && g7.blocked === false, `calls=${g7.calls.length}`);
 
@@ -2033,7 +2034,9 @@ async function withWarmup(fn) {
 		// 2.5.59 开关展示/取反用「最新待确认值优先」的共用入口（6.2sol 第二十九批复核 5）
 		const runToggleValue = (prefs0, shared0) => new Function('wvPrefsRef', 'webPrefsShared',
 			allowedSrc + '\nreturn webVoiceToggleValue;')({ current: { ...prefs0 } }, shared0)();
-		check('待确认的开优先于已确认的关', runToggleValue({ enabled: false }, { pendingValues: { enabled: true }, lastSaved: { enabled: false } }) === true);
+		const enabling = { pendingValues: { enabled: true }, lastSaved: { enabled: false } };
+		check('待确认的开启可显示，但不能让已关的自动语音开口',
+			runToggleValue({ enabled: false }, enabling) === true && runVoiceEnabled({ enabled: true }, enabling) === false);
 		check('待确认的关优先于已确认的开', runToggleValue({ enabled: true }, { pendingValues: { enabled: false }, lastSaved: { enabled: true } }) === false);
 		check('无待确认值时用已确认快照', runToggleValue({ enabled: false }, { lastSaved: { enabled: true } }) === true);
 		check('共享没有信息时用本卡值', runToggleValue({ enabled: true }, {}) === true);
@@ -2089,12 +2092,15 @@ async function withWarmup(fn) {
 		shared62.snapshotVersioned = true;
 		const Z62 = makeLoadHost(shared62);
 		/* A 的旧草稿：编辑发生在 seq=1 */
-		Z62.dirtyRef.current = { enabled: false };
-		Z62.dirtySeqRef.current = { enabled: 1 };
+		Z62.dirtyRef.current = { enabled: false, subLang: 'ja' };
+		Z62.dirtySeqRef.current = { enabled: 1, subLang: 1 };
+		// 字段序号即使仍相同，也不能把另一库的字幕和间隔设置叠回来。
+		shared62.writeSeq.subLang = 1;
+		shared62.pendingStore = { subLang: 'old', intervalSec: 'old' };
 		/* 之后别的卡写过同一字段（seq=2），它的 ACK 走了「借已确认快照清待确认」的路径，
 		 * 没推进确认序号——正是这条缺口让旧草稿能借到新序号。 */
 		shared62.writeSeq.enabled = 2;
-		shared62.pendingValues = Object.create(null);
+		shared62.pendingValues = { intervalSec: 60 };
 		Z62.switchTo('web');
 		await tick();
 		Z62.indexQ[0].res({ lines: [] });
@@ -2102,6 +2108,8 @@ async function withWarmup(fn) {
 		Z62.prefsQ[0].res({ status: 'ok', prefs: { enabled: true, intervalSec: 90, subLang: 'zh', skin: 'official' }, rev: 2, versioned: true, contract: true });
 		await tick();
 		check('旧草稿借到别卡新序号时不许叠回本卡', Z62.prefsR.current.enabled === true, String(Z62.prefsR.current.enabled));
+		check('编辑序号仍相同的异库草稿与待确认值均不覆盖新库',
+			Z62.prefsR.current.subLang === 'zh' && Z62.prefsR.current.intervalSec === 90);
 		check('旧草稿失去归属时不误撤权', Z62.suspend.n === 0, String(Z62.suspend.n));
 
 		// 2.5.63 宿主临时读失败不撤销已确认的 v2 能力（6.2sol 第三十一批复核 5）

@@ -11,7 +11,7 @@
 <p><strong>中文</strong> | <a href="README.en.md">English</a> | <a href="README.ja.md">日本語</a></p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-a98cc9.svg)](LICENSE)
-![DSH](https://img.shields.io/badge/DSH-0.2.x-a98cc9.svg)
+![DSH](https://img.shields.io/badge/DSH-0.2.x%20%7C%200.3.0--rc.2-a98cc9.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-a98cc9.svg)
 
 <br />
@@ -48,9 +48,25 @@
 | :-: | :-: |
 | ![四套形象](docs/screenshots/03-skins.png) | ![设置面板](docs/screenshots/04-settings.png) |
 
+| 用量中心 | 语音包与素材 |
+| :-: | :-: |
+| ![用量中心](docs/screenshots/05-usage.png) | ![语音包与素材](docs/screenshots/06-voice-pack.png) |
+
 ## 更新公告
 
 > 逐版本明细见 [CHANGELOG.md](./CHANGELOG.md)；可下载的包见 [Releases](https://github.com/Yuanawaqwq/dsh-columbina-pet/releases)。最近几个版本会在这里留一段，说明**改了什么、要不要动设置**。
+
+### 1.3.0
+
+这一版把最近几批维护和新功能收在一起：新增用量中心，设置面板换上统一外观和深浅色；同时适配 DSH 0.3.0-rc.2，并修复了几处配置保存和兼容问题。升级后请完整退出并重新打开 DSH，原有配置、偏好与语音库保留，不需要重新下载语音包。
+
+- **用量中心**（右键 → 用量中心）：在桌面和网页查看今日、近 7 天、本月或全部的 Token、调用次数、活跃会话和缓存命中率，按天、小时看使用节奏；用量账本默认按会话和轮号归组，可展开到每次请求，按模型或来源筛选。本地实时统计默认关闭，打开后记录；也可手动「统计本地历史」查看当前 DSH 配置里已有的会话，不修改聊天记录。
+- **计价与余额**：可按每百万 Token 填写人民币单价，或使用内置的 DeepSeek 直连 Flash / V4 Pro 峰谷参考价估算；金额仅供参考，账单以服务商为准。「查看余额」保留，并在用量中心按币种展示充值余额与赠送余额之和。
+- **设置面板与深浅色**：设置面板顶部可跳到声音、语言、外观、素材、台词和天气，并与用量中心共用浅色 / 深色主题（桌面与网页各自记住选择）。两个面板都可拖动标题栏。
+- **动作与播放**：切换动作的间隔从这一段开播时计时，到点后放完当前这一遍再切换；修复慢加载、换源和工作中断时旧片尾抢占新动作等问题。
+- **DSH 0.3.0-rc.2**：更新兼容声明、peer 范围与环境表；修复 RC2 下匿名健康检查、广播接口可能返回 401，同时保留跨站写保护。
+- **配置与安装更稳**：配置文本里的 `//`、`/* */` 不再被误当注释；同时保存多只宠物的设置不再丢更新；损坏配置需确认才覆盖；菜单覆盖时等待中的长轮询会及时醒来；自备语音源失败不会回退到公共镜像，也不在日志里暴露私有地址。
+- **验证**：33 个测试文件、1615 条断言；Node 22.12.0 / 24.12.0、真实 DSH 0.3.0-rc.2 宿主集成、桌面原声与字幕、三语切换、缺件修复和网页回归均通过。外置语音包仍为 v1.2.11 的 231 轨归档，校验值不变。
 
 ### 1.2.11
 
@@ -117,6 +133,8 @@
 
 每一项都能从**右键菜单**或**设置面板**进去；下面写清「入口 / 怎么用 / 要注意什么」。
 
+右键桌宠打开**设置面板**。顶部可以跳到声音、语言、外观、素材、台词和天气。点右上角的月亮切到深色，点太阳切回浅色。设置面板和用量中心共用配色，桌面和网页各自记住选择。
+
 ### 形象与动作（四套 2D live）
 
 - 入口：右键「2D live 形象」。
@@ -172,6 +190,21 @@
 - 宿主接口：`GET <prefix>/voice/health`、`POST <prefix>/voice/repair`；返回语音切片 / 动作 / 表情的目录、数量与体积，语音包缺了直接原地重下。
 - 桌面端的面板页面是 `file://` 源，所以这两个接口响应带 `access-control-allow-origin: *`（1.2.1）。
 
+### 用量中心
+
+右键桌宠打开**用量中心**。拖住标题栏可移动用量中心和设置面板。桌面版可在当前显示器的工作区内拖动，网页版可在页面内拖动。点用量中心外部可收起面板。
+
+- **统计本地历史**可直接查看 DSH 当前可见会话的用量，无需开启实时记录。完成后自动选中「全部」。「已读取」表示扫描进度。统计会跳过分支继承的事件，并与实时记录去重。遇到无法读取的会话会提示。历史统计仅留在宿主内存，点「移除历史统计」或重启宿主即可移除。
+- **DeepSeek 余额**在打开面板和点刷新时通过 DSH 查询已登录账号，按币种显示充值和赠送余额之和。查询失败时显示「暂不可用」。刷新也会更新账本，已选择历史统计时会重新读取会话。这些操作不会调用模型。
+- **开启本地统计**从开启时开始记录，默认关闭。桌面和网页共用当前 DSH 配置的实时账本。
+- **用户总览**可选今天、近 7 天、本月或全部。「活跃会话」只数时段内有请求的 DSH 会话，点卡片可查看轮次。使用节奏按本机时间展示，按天可看日历、活跃日均、最高日和连续天数，按小时汇总同一时段的请求。今天的日图附带近 7 天作参考。点日期、小时、模型或来源可查看对应明细。
+- **用量账本**默认按会话和轮号合并筛选范围内的工具调用、重试和模型切换。每页 15 行，展开可查每次请求，也可切换「按请求」。会话序号按当前结果中的最近活动排列。桌宠对话、碎碎念或轮号未知的记录单列。统计本地历史可为旧记录补齐能匹配的轮次。旧版误记为 0 的调用也可用同一事件的完整明细恢复，仅在合并视图中生效。
+- **总 Token** 包含普通输入、缓存读取、缓存写入和输出。DSH 的普通输入不含缓存。总量缺失或为 0 时，按完整分项求和。如果上报的总量能确认输入已含缓存，只计一次。上报明细齐全时另列扣除缓存读取的用量。API 请求按可见的模型调用尝试计数，包含失败和重试。缓存命中率为缓存读取量除以全部输入量（普通输入、缓存读取和写入之和），只用有明细的记录，没有输入时显示「—」。
+- **计价设置**按每百万 Token 人民币单价估算。对可识别的 DeepSeek 直连 Flash 和 V4 Pro，按每次请求的记录时间套用[峰谷价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)，再合并金额。内置离线表从 2026 年 8 月 1 日 08:00（北京时间）起，含 9 月 10 日 Flash 调价和 2026 年余下节假日。缓存读写均按命中价估算。账单以服务商为准。
+- 手动单价覆盖该提供方和模型的所有时段，保存后重算历史。填 0 表示免费，缺少有用量分项的单价时该请求不计入金额，全部清空恢复默认。无适用价格或缺少明细时保留「未计价」。
+- **统计范围**包括当前配置收到的 DSH 会话终态事件，以及桌宠对话和碎碎念。重试分笔。失败尝试按当时的请求记录归入对应模型，无法确认时列为「未知模型」且不计价。未上报用量的调用只计次数。非零总量与分项仍对不上时只计提供方总量。已删除或没有用量报告的历史无法补算 Token，不能据此推算套餐剩余额度。播放本地原声不计费。
+- **本地管理**在右上角打开统计设置，可暂停或清除记录。每份配置最多保留 5,000 笔，满后按 250 笔轮换。文件在 `$DSH_HOME/columbina-pet/usage/`，仅保存计数、时间、来源、模型、结果、轮号、会话哈希、去重标识和设置。不保存聊天正文、密钥或余额。清除记录保留单价和原聊天。
+
 ### 余额查询
 
 - 入口：右键「查看余额」（可在配置里设成定时刷新）。
@@ -196,23 +229,25 @@
 
 | 项 | 要求 |
 | --- | --- |
-| DSH | 0.2.x（0.2.1-rc.2 / 0.2.2-rc.1 / 0.2.2-rc.3 桌面版实测可用） |
+| DSH | 0.2.x、0.3.0-rc.1 和 0.3.0-rc.2（当前开发版已在隔离的 0.3.0-rc.2 宿主验证网页端、桌面助手和本地会话统计） |
 | Node.js | ≥ 22.12 |
 | 系统 | Windows / macOS / Linux |
 | Electron | 43.3.0（首次运行自动下载，或手动 `node scripts/ensure-electron.mjs`） |
 
 ## 开发与测试
 
-- **发布产物是 `lib/`，没有构建步骤**：改行为直接改 `lib/index.js`（宿主半）或 `lib/client.js`（网页半）。
+- DSH 直接加载 `lib/`，无需编译。宿主入口 `lib/index.js` 负责装配和路由，业务模块见 [lib/host](lib/host/README.md)。网页使用 `lib/client.js`，桌面使用 `runtime/electron-helper/`。
+- 改两端共用的逻辑时，编辑桌面 `shared-core.js` 中列入同步清单的段。共用菜单、面板与台词标题在桌面 `voice/voice.js` 的 `pet/labels` 段维护，网页专属文案留在 `WEB_MENU_I18N`。保存后运行 `npm run sync:shared`，查看网页文件的差异。台词用官方译文，保留原编号与字幕时间。
 - `src/` 是半同步的 TypeScript 参考，会和 `lib/` 漂移（碎碎念浮层、网页端真实物理、`data-dsh-pet-subtitle` 宿主这些后加的只活在 `lib/` 里）。**判断真实行为请看 `lib/`**，详见仓库内的 `src/README.md`（不随 npm 包发布）。
 - 自检命令：
 
   ```bash
-  npm run check   # node --check lib/index.js && node --check lib/client.js
+  npm run check   # 检查运行文件语法与两端共享段，仅读取
   npm test        # test/ 下全部用例：零依赖、纯内置模块、不联网
   ```
 
-- **29 个测试文件**，覆盖偏好并发、天气、播放生命周期、媒体分段及测试运行器护栏。CI 在 `.github/workflows/ci.yml`，使用 Node.js 22 和 24。
+- 按功能单跑可用 `node test/run.mjs anim-dwell` 检查动作切换，或把最后一项换成 `weather`（天气）、`diag-helpers`（诊断日志）、`prefs`（偏好协议）。网页保存、重试和迟到回包还要跑 `warmup-city`。
+- **31 个测试文件**，覆盖用量与计价、偏好并发、天气、播放生命周期、媒体分段及测试运行器护栏。CI 在 `.github/workflows/ci.yml`，使用 Node.js 22 和 24。
 - 发版前另跑 `node scripts/check-voice-asset.mjs`：语音包是外置资产，提前确认线上还在。
 
 ## 包体积：为什么这么大、怎么变小
@@ -322,11 +357,11 @@ npm install dsh-columbina-pet
 
 **完整退出 DSH 再打开**（关窗口、刷新页面都不算重启）。
 
-### 从 npm 安装（1.2.11）
+### 从 npm 安装（1.3.0）
 
 ```bash
 cd ~/.dsh/profiles/<你的 profile>
-npm install dsh-columbina-pet@1.2.11
+npm install dsh-columbina-pet@1.3.0
 ```
 
 装完同样把 `dsh-columbina-pet` 加进 profile 的 `dsh.profile.bundles`，然后**完整退出 DSH 再打开**。
@@ -397,11 +432,11 @@ node scripts/migrate-assets.mjs --move
 curl http://127.0.0.1:<DSH 端口>/dsh-columbina-pet-7340/healthz
 ```
 
-版本一栏有四个字段：`version`（磁盘上 `package.json` 的版本，请求时现读）、`activatedVersion`（内存里正在跑的）、`buildSha256`（磁盘上 `lib/index.js` 现在的 sha256）、`activatedBuildSha256`（**插件激活那一刻**算的 sha256，留在内存里，不随磁盘变化）。前三个对得上说明版本一致；`version` 比 `activatedVersion` 新，就是换包没重启；`buildSha256` 与 `activatedBuildSha256` 不同，就是**同一个版本号又重新打过包、而内存里跑的还是旧那份**（`needsRestart: true`）。
+比较 `version` 与 `activatedVersion` 可以判断版本是否变动。`buildSha256` 与 `activatedBuildSha256` 只比较宿主入口。核对全部宿主模块时，比较 `hostModulesSha256` 与 `activatedHostModulesSha256`。即使入口没变，单独替换子模块也会触发 `needsRestart`。`clientBuildSha` 单独表示网页脚本。
 
 `assetRoots.externalActive` 为 `true` 且 `externalFileCount > 0` 时，说明外置素材已经命中（1.0.3+）；`voicePack.active` 为 `false` 时看 `voicePack.lastError`。
 
-另有一个不用访问 URL 的旁证：`~/.dsh/columbina-pet/activation.json` 记录最近一次激活的时间、版本、`buildSha256`、`activatedBuildSha256`，以及磁盘版本与运行版本是否不一致（`needsRestart`）。
+`~/.dsh/columbina-pet/activation.json` 保存最近一次激活的时间、版本和代码指纹。之后的磁盘变化请查实时的 `/healthz`。
 
 ### 诊断日志（可选，1.2.4+）
 
@@ -444,7 +479,7 @@ node node_modules/dsh-columbina-pet/scripts/ensure-electron.mjs
 | 看什么 | 在哪 | 正常值 |
 | --- | --- | --- |
 | 版本一致 | `/healthz` 的 `version` 与 `activatedVersion` | 两个相同；不同 = 换了包没重启 |
-| 代码一致 | `buildSha256` 与 `activatedBuildSha256` | 相同；不同且 `needsRestart: true` → 完整退出 DSH 重开 |
+| 代码一致 | `hostModulesSha256` 与 `activatedHostModulesSha256` | 两者相同。若 `needsRestart: true`，完整退出 DSH 再打开 |
 | 语音包 | `/voice/health` 的 `voice.ready` 和 `voice.languages` | `ready` 为 `true`，中、日、英的 `present` 均等于 `expected`（当前各 77） |
 | 桌面 Helper | `/healthz` 的 `helperRunning` | 桌面模式应为 `true`；网页模式可以是 `false` |
 
@@ -532,7 +567,7 @@ node node_modules/dsh-columbina-pet/scripts/ensure-electron.mjs
 
 | 菜单 | 作用 |
 | --- | --- |
-| 切换间隔 | 一段动作**至少放多久**才轮到下一段（立即 / 1–60 秒，默认立即切；1.2.6 起按字面生效） |
+| 切换间隔 | 动作至少播放指定时长，当前这遍播完再切换。可选放完立即切或 1–60 秒。播放中改档时，当前这遍播完就切换，新时长从下一个动作开始。桌面默认 2 秒，网页默认放完立即切。 |
 | 2D live 形象 | 四套形象即时切换 |
 | 语言 | 配音语言、字幕语言、菜单语言分别切中 / 日 / 英 |
 | 模型大小 | 0.5× – 3×，窗口限制在屏幕工作区内 |
@@ -592,6 +627,7 @@ node node_modules/dsh-columbina-pet/scripts/ensure-electron.mjs
 
 - **不要删除、不要替换**它。删掉之后新装用户只会静默降级成「无原声」，`/voice/repair` 也修不回来。
 - 发版前运行 `node scripts/check-voice-asset.mjs`。默认用 HEAD 探测主源，请求失败时（含 404 或 410）依次试 `gh-proxy.com`、`ghfast.top`。加 `--sha` 会下载约 26.6 MB 的归档，检查大小、SHA-256 和三语音轨清单，GET 请求失败也会换源。校验不符时立即失败。所有来源均无法完成检查时，主源 HEAD 返回 404 或 410 则退出码为 1，其余网络故障默认返回 3，加 `--strict` 返回 1。
+- 用 `DSH_VOICE_CHECK_URL` 指定预检地址，或用 `DSH_VOICE_PACK_URL` 指定安装地址时，脚本仍会跟随该地址的重定向，失败后不会把自备地址转发给公共镜像。
 - 将来真要更新语音内容，走「新开一个 Release 资产 + 同时改 `voicePack.url` 与 `sha256`」，别原地覆盖旧文件。
 
 > 设置面板是**本插件自己实现**的：网页端铺在页面里，桌面端在宠物窗口内。姊妹插件 [dsh-columbina-theme](https://github.com/Columbina-sn/dsh-columbina-theme) 提供的是主题皮肤（换色、背景、BGM 等），**可选**，不装也不影响菜单与设置面板。
@@ -609,9 +645,9 @@ node node_modules/dsh-columbina-pet/scripts/ensure-electron.mjs
 
 ```
 dsh-columbina-pet/
-├─ lib/                    # 预构建的宿主与浏览器插件（DSH 实际加载这里）
+├─ lib/                    # 宿主入口、业务模块、共享代码和网页脚本
 ├─ src/                    # TypeScript 源码（仅参考，仓库内；不随 npm 包发布）
-├─ test/                   # 11 个零依赖用例（npm test 跑这个目录）
+├─ test/                   # 零依赖测试，运行 npm test
 ├─ runtime/electron-helper # 桌宠运行时：主进程、精灵、渲染、语音 sidecar
 │  └─ voice/               #   voice.js、voice-index.js、94 段切片音频（官方原声外置）
 ├─ docs/screenshots/       #   README 预览图（仓库内，不随 npm 包发布）
@@ -632,8 +668,8 @@ dsh-columbina-pet/
 
 ## 二次开发
 
-- `lib/` 是打包产物，DSH 运行时加载的是它；`src/` 只是源码参考。修改 `src/` 后需要自己按 TS 工程重建 `lib/`（上游构建配置未随包发布）。
-- `runtime/` 下是可直接改的 classic script，改完 `node --check <file>.js` 自检，重启桌宠即生效。
+- `src/` 仅保留历史 TypeScript 参考。开发时修改实际加载的 `lib/` 和 `runtime/`。
+- 桌面主进程用 CommonJS，渲染器用经典脚本。改完后运行 `npm run check` 和 `npm test`，重启桌宠验证。
 - 页面里调试：`window.__columbinaVoice` 暴露 `state()`、`speak(text)`、`whisper(scene, force)`、`weatherInfo(force)`、`weather(force)`、`setLang`、`setScale`、`setSkin` 等接口。
 
 ## 已知限制
