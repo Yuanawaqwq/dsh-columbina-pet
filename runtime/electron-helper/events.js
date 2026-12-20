@@ -151,6 +151,7 @@ PetSprite.prototype.clearWhisper = function clearWhisper() {
   this.whisperView = null;
   this.whisperImage = '';
   this.whisperUrl = '';
+  this.stickerPreview = null;
   this.renderBubble();
 };
 
@@ -164,7 +165,7 @@ PetSprite.prototype.clearWhisper = function clearWhisper() {
 //     于是配置里缺 events.whisper 时，只弹气泡这条路照样走得通。
 //   - duration === 0 表示"这一条不显示"：**不动当前已在显示的气泡**
 //     （要收起它请用 POST /bubble/clear，两件事不重叠）。
-PetSprite.prototype.showWhisper = function showWhisper(text, image, url, duration, anim) {
+PetSprite.prototype.showWhisper = function showWhisper(text, image, url, duration, anim, stickerClip, source) {
   let name = null;
   if (anim !== false) {
     const pool = this.animations.events?.whisper;
@@ -176,17 +177,6 @@ PetSprite.prototype.showWhisper = function showWhisper(text, image, url, duratio
       name = S.pickSlot(S.pick(pool, this.anim), this.anim);
     }
   }
-  console.log(
-    '[dsh-pet] ' +
-      new Date().toTimeString().slice(0, 8) +
-      ' whisper pet=' +
-      this.pet.id +
-      (name === null ? ' （不联动动画）' : ' -> [' + name + ']') +
-      ' 「' +
-      text +
-      '」' +
-      (image ? ' [' + image + ']' : ''),
-  );
   // 先起动画：它与气泡时长是两个独立参数（duration=0 时动画照播、只是不弹泡）
   if (name !== null) {
     this.stopMove();
@@ -195,15 +185,23 @@ PetSprite.prototype.showWhisper = function showWhisper(text, image, url, duratio
   if (duration === 0) return;
   this.whisperOn = true;
   this.whisperView = S.whisperBubbleView({ ok: true, text, ts: 0 });
+  // 绑定本次气泡，监听器晚于气泡创建时仍能正确区分来源。
+  if (source) this.whisperView[0].source = source;
   this.whisperImage = typeof image === 'string' ? image : '';
   this.whisperUrl = typeof url === 'string' ? url : '';
+  this.stickerPreview = stickerClip
+    ? S.createStickerPreview(this.assetBase + encodeURIComponent(stickerClip) + S.ANIMATION_EXT, stickerClip)
+    : null;
   this.renderBubble();
   // 气泡定时消失（与动画解耦，与余额同一语义；重复触发先清旧定时器）
   if (this.whisperTimer !== null) window.clearTimeout(this.whisperTimer);
   this.whisperTimer = window.setTimeout(() => {
     this.whisperOn = false;
+    this.stickerPreview = null;
     this.renderBubble();
   }, duration ?? BUBBLE_DURATION_MS);
+  // 每条新回复只通知一次。动画换帧、余额重排、菜单开合都不应推迟配音。
+  document.dispatchEvent(new Event('pet:whisper'));
 };
 
 // 余额展示（气泡 + 档位动画）：周期轮询与菜单点播共用同一展示路径，视觉/行为严格一致。
@@ -317,7 +315,7 @@ function applySayLeaf(petId, leaf) {
   for (const s of sprites) {
     if (s.pet.id !== petId) continue;
     if (said.kind === 'clear') s.clearWhisper();
-    else s.showWhisper(said.text, said.image, said.url, said.duration, said.anim);
+    else s.showWhisper(said.text, said.image, said.url, said.duration, said.anim, undefined, said.source);
   }
 }
 

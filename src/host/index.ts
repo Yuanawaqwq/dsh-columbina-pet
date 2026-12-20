@@ -779,7 +779,9 @@ export function apply(ctx: any): void {
       // 却在边界被吞掉（API.md 描述的降级 reason 正是它）。
       return result;
     }
-    state.writePet(petId, 'say', result.image ? { text: result.text, image: result.image } : { text: result.text });
+    state.writePet(petId, 'say', {
+      source: 'ai-whisper', text: result.text, ...(result.image ? { image: result.image } : {}),
+    });
     // 文本随返回值带出，且与刚写进叶子的**是同一个变量**：两条出口给同一份文本，不是一个真相两个版本
     return { ok: true, text: result.text, ...(result.image ? { image: result.image } : {}) };
   };
@@ -2478,7 +2480,8 @@ export function apply(ctx: any): void {
     };
   }, 'dsh-pet: balance poll');
 
-  // 碎碎念周期：host 侧调度（前端不再有任何碎碎念定时器）。
+  // 旧版调度示例，仅供参考。实际的可见性、续期与并发控制见 lib/host/whisper-poll.js。
+  // 宿主侧只调度 AI 碎碎念，本地原声单独计时。
   // 一拍 = 读一次配置 + 给"到点"的宠物各生成一句；下一拍按**最短周期**排（多数部署只有一个
   // 周期值，那它就是那个值）。用"读一次配置 + 逐宠物比对 lastWhisperAt"而不是每宠一个定时器：
   // 宠物随配置增删、周期随条目改，固定拍天然跟上，不用维护一堆定时器的生命周期。
@@ -2493,6 +2496,8 @@ export function apply(ctx: any): void {
       let next = 300;
       try {
         const cfg = readAllConfig(configPaths);
+        // 仅独立模式提供这个自有属性，避免触发 Cordis 未注入服务的读取。
+        const policy = Object.hasOwn(ctx, 'standaloneAi') ? ctx.standaloneAi : undefined;
         const now = Date.now();
         let min = Infinity;
         for (const pet of flattenPetList(cfg)) {
@@ -2503,7 +2508,7 @@ export function apply(ctx: any): void {
           const found = findPetInstance(cfg, petId);
           if (!found) continue;
           const schedule = automaticWhisperSchedule(
-            ctx.standaloneAi,
+            policy,
             pet.whisperEnabled === true,
             whisperPeriodSec(found.conf),
           );
@@ -2523,8 +2528,7 @@ export function apply(ctx: any): void {
         }
         if (Number.isFinite(min)) next = min;
       } catch {
-        // 读配置抛错 = 安装损坏（同余额定时器）：不再重排，别白占常驻句柄
-        return;
+        // 本轮读取失败时不绕过授权，下一轮重新检查。
       }
       arm(next);
     }

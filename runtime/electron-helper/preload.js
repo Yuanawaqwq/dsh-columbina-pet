@@ -43,6 +43,9 @@ contextBridge.exposeInMainWorld('petBridge', {
   focusWindow() {
     ipcRenderer.send('pet:focus-window');
   },
+  onWindowVisibility(cb) {
+    ipcRenderer.on('pet:window-visible', (_event, visible) => cb(visible === true));
+  },
   setInteractive(interactive) {
     ipcRenderer.send('pet:set-interactive', !!interactive);
   },

@@ -50,6 +50,18 @@ function scheduleReboot() {
  * 这种失败 5s 重试就自愈，不该闪一条红条；持续失败才是真配置错误，照旧大声报。
  */
 let bootFailures = 0;
+let stopWhisperView;
+
+// 后续加载的 voice.js 也订阅同一个窗口状态。收到首个快照之前不登记为可见。
+const petWindowVisibility = window.petBridge?.onWindowVisibility ? new EventTarget() : null;
+if (petWindowVisibility) {
+  petWindowVisibility.hidden = true;
+  window.petBridge.onWindowVisibility((visible) => {
+    if (petWindowVisibility.hidden === !visible) return;
+    petWindowVisibility.hidden = !visible;
+    petWindowVisibility.dispatchEvent(new Event('visibilitychange'));
+  });
+}
 
 async function loadConfig() {
   // 唯一配置入口：宿主 /config 的成品聚合（host readAllConfig 已合并并保证绝对正确），
@@ -107,6 +119,8 @@ async function boot() {
     window.__dshPetDebug.spriteCount = sprites.length;
     for (const s of sprites) s.playIdle();
     startLoops();
+    stopWhisperView?.();
+    stopWhisperView = S.watchWhisperView(BASE + '/whisper-view', pet.whisperEnabled ? [pet.id] : [], petWindowVisibility);
   } catch (e) {
     const msg = '配置加载失败：' + (e && e.message ? String(e.message) : String(e));
     // 首次失败先静默（多半是启动竞态，见 bootFailures 的说明），下一次 5s 重试仍失败才报。

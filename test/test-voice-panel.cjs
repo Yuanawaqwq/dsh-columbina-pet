@@ -247,6 +247,8 @@ checks.push(['音量滑杆 0~100 step5', ['type="range"', 'min="0"', 'max="100"'
 checks.push(['滑杆默认值 90', volumeInput.includes('value="90"')]);
 checks.push(['文本框 #cv-vol-val', /id="cv-vol-val"/.test(vol)]);
 checks.push(['静音开关 data-act="mute"', /data-act="mute"/.test(vol)]);
+checks.push(['播放记录默认折叠并说明隐私范围',
+  vol.includes('<details class="cv-log"><summary>播放记录</summary>') && vol.includes('仅本次运行 · 不含对话正文')]);
 
 const initialTheme = themeButton.title;
 const volumeScroll = cvBody.scrollTop;
@@ -329,16 +331,18 @@ checks.push(['面板语言默认跟随菜单（zh 下三个 chip 都不是当前
 api.setLang('panel', 'ja');
 checks.push(['设置面板语言 → ja', api.lang.panel === 'ja']);
 const jaPanel = panelHtml('voice');
-checks.push(['日文面板文案生效', jaPanel.indexOf('つぶやき') >= 0 && jaPanel.indexOf('碎碎念') < 0]);
+checks.push(['播放记录随面板切日文', jaPanel.includes('再生履歴') && jaPanel.includes('会話の本文は含みません')]);
+checks.push(['日文面板文案生效', jaPanel.indexOf('録音ボイスのつぶやき') >= 0 && jaPanel.indexOf('碎碎念') < 0]);
 checks.push(['日文面板语言 chip 高亮在 日本語', /class="cv-chip on" data-act="lang" data-kind="panel" data-v="ja"/.test(jaPanel)]);
 
 api.setLang('menu', 'en');
 const enPanel = panelHtml('voice');
-checks.push(['面板语言独立于菜单（菜单换 en 面板仍 ja）', enPanel.indexOf('つぶやき') >= 0 && enPanel.indexOf('Whisper') < 0]);
+checks.push(['面板语言独立于菜单（菜单换 en 面板仍 ja）', enPanel.indexOf('録音ボイスのつぶやき') >= 0 && enPanel.indexOf('Recorded whispers') < 0]);
 
 api.setLang('panel', '');
 const followPanel = panelHtml('voice');
-checks.push(['面板语言回到「跟随菜单」→ 用菜单语言', followPanel.indexOf('Whisper') >= 0]);
+checks.push(['播放记录跟随菜单英文', followPanel.includes('Playback log') && followPanel.includes('No message text')]);
+checks.push(['面板语言回到「跟随菜单」→ 用菜单语言', followPanel.indexOf('Recorded whispers') >= 0]);
 checks.push(['跟随菜单后 api.lang.panel 为空串', api.lang.panel === '']);
 
 // ---- 台词列表：面板语言不是中文时显示该语言正文，不显示中文标题 ----

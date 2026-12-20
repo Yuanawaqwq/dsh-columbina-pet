@@ -64,6 +64,7 @@ export declare function readBalance(leaf: StateLeaf): {
 export type SayCue = {
     kind: 'say';
     text: string;
+    source?: 'ai-whisper';
     image?: string;
     url?: string;
     duration?: number;

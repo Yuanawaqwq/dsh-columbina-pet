@@ -2,15 +2,14 @@
  * 哥伦比娅原声语音 · 桌宠旁挂脚本（v2）
  *
  * 放在 dsh-pet 的 runtime/electron-helper/voice/ 下，由 index.html 在 renderer.js 之后加载。
- * 不修改 dsh-pet 的任何源码：只读它的气泡 DOM，必要时借它的 PetSprite.showWhisper() 弹气泡。
+ * 宿主通过 pet:whisper 通知新气泡，语音和表情包也复用 PetSprite.showWhisper()。
  *
  * 三条发声路径：
- *   1) 对话回复：宿主把 AI 回复写进头顶气泡 → 本脚本按文字检索最贴的 1–2 段切片念出来。
- *   2) 碎碎念（v2 新增）：按「时段 + 场景标签」从 1325 段里挑一段，先把这句话显示成气泡，
- *      再播同一段切片 —— 于是字幕与语音永远是同一句。
+ *   1) 普通对话回复按完整字幕和限定短语选 0–2 段短片。AI 碎碎念只显示气泡和可选配图。
+ *   2) 原声碎碎念按时段和场景抽取原声台词或短片，播放时同步字幕。
  *   3) 手动：window.__columbinaVoice.whisper('night') / speak('谢谢你') 供排障与右键菜单使用。
  *
- * 所有命中都要过 technical() 与低置信度阈值：代码、命令、路径、报错一律不出声，只留文字。
+ * 回复先过 technical() 过滤，代码、命令、路径和报错保留文字。
  */
 (function () {
   'use strict';
@@ -274,124 +273,79 @@
     return TECH_RE.test(text);
   }
 
-  function normalize(text) {
-    return String(text || '')
-      .replace(/```[\s\S]*?```/g, ' ')
-      .replace(/`[^`]*`/g, ' ')
-      .replace(/https?:\/\/\S+/g, ' ')
-      .replace(/[^\p{Script=Han}a-zA-Z0-9]+/gu, '')
-      .toLowerCase();
+  // 只规整语气符号和空格，保留人称、否定、引号和分句边界。
+  function replyKey(text) {
+    return text.replace(/[ \t　]/g, '').replace(/,/g, '，').replace(/[。.!！?？…~～]+$/, '');
   }
 
-  function bigrams(s) {
-    var out = new Set();
-    if (!s) return out;
-    if (s.length <= 1) {
-      out.add(s);
-      return out;
-    }
-    for (var i = 0; i < s.length - 1; i++) out.add(s.slice(i, i + 2));
-    return out;
-  }
+  var replyClips = new Map();
+  byId.forEach(function (clip) {
+    if (typeof clip.text !== 'string') return;
+    var key = replyKey(clip.text);
+    if (key) replyClips.set(key, clip);
+  });
 
-  function similarity(a, b) {
-    var A = bigrams(a);
-    var B = bigrams(b);
-    if (!A.size || !B.size) return 0;
-    var hit = 0;
-    A.forEach(function (g) {
-      if (B.has(g)) hit++;
-    });
-    var dice = (2 * hit) / (A.size + B.size);
-    var cover = hit / Math.min(A.size, B.size);
-    return 0.55 * dice + 0.45 * cover;
-  }
-
-  // ---------- 意图（与上游同一套规则；命中则走模板，更稳） ----------
-  var INTENTS = [
-    ['code', /代码|命令|路径|URL|http|pwsh|cmd|netstat|npm|pip|git |配置文件|\.ps1|\.yml|\.json/i],
-    ['greeting', /^(你好|早安|早上好|午安|晚上好)/],
-    ['farewell', /再见|拜拜|后来见|告辞/],
-    ['thanks', /谢谢|感谢/],
-    ['apology', /抱歉|对不起|是我弄错|我的错/],
-    ['error', /失败|报错|错误|无法|不能|做不到|糟糕/],
-    ['affirm', /^(好的|可以|没问题|行|当然|是的|没错)/],
-    ['deny', /^(不行|不能|不可以|没有|不要)/],
-    ['followup', /呢$|\?$|？$/],
-    ['refuse', /拒绝|不能说|不方便|做不到/],
-    ['unsure', /不确定|也许|可能|大概/],
-    ['waiting', /稍等|处理中|正在|马上|等一下/],
-    ['done', /完成|好了|搞定|做完了/],
-    ['comfort', /别急|没事|没关系|慢慢|别担心/],
-    ['goodnight', /晚安|睡了/],
-    ['traveler', /旅行者/],
-    ['identity', /我是谁|你叫什么|哥伦比娅/],
-    ['off_topic', /月亮|做梦|歌/],
-    ['praise', /厉害|漂亮|聪明|好棒/],
-    ['criticize', /批评|不满|太差/],
-    ['fact', /数字|日期/],
+  // 原字幕里的问句大多没有标点。「没问题？」不能念成肯定答复。
+  var QUESTION_CLIP = /(?:吗|对不对|怎么不说话|要不要玩玩看呢|怎样的口味呢|在玩什么)$/;
+  var CONFIRM_QUESTION = /^(?:(?:这样|那样|这么|那么)(?:做|说|想|理解)?|[我你]说[的得])?，?(对不对|对吗)$/;
+  // 仅允许整个分句能表达对应原意的近义说法。不要用子串相似度把「我不放心」配成「放心」。
+  var REPLY_PHRASES = [
+    [/^(?:你好|早安|早上好|午安|晚上好)(?:啊|呀|哦|啦)?$/, '你好'],
+    [/^(?:再见|拜拜|后来见|回头见|告辞)(?:了|啦|哦)?$/, '再见了'],
+    [/^(?:今天|这次)?(?:真的|真是|非常|太)?(?:谢谢|多谢)你(?:了|啦|呀|哦)?$/, '谢谢你'],
+    [/^(?:真的|非常|太)?(?:谢谢|多谢)你们(?:了|啦|呀|哦)?$/, '谢谢你们'],
+    [/^(?:真的|非常|太)?(?:谢谢|多谢)大家(?:了|啦|呀|哦)?$/, '谢谢大家'],
+    [/^(?:真的|非常|太)?(?:谢谢|感谢|多谢)(?:了|啦|呀|哦|你的(?:陪伴|帮助|关心|支持))?$/, '谢谢'],
+    [/^(?:(?:很|真|真的|非常)?(?:抱歉|对不起)|是我弄错了|是我的错)$/, '很抱歉'],
+    [/^(?:好的|可以|当然可以|没问题)(?:呀|啊|啦|的)?$/, '没问题'],
+    [/^(?:是的|没错|是啊|说得对)$/, '没错'],
+    [/^(?:当然|那可)?不行(?:呀|啊|哦)?$/, '不行'],
+    [/^(?:别担心，)?(?:别急|没事|我没事|没关系|没有关系)(?:呀|啊|的|啦)?$/, '没事'],
+    [/^(?:请放心|放心吧|别担心|不要担心|不用担心)(?:啦|哦|呀)?$/, '放心'],
+    [/^旅行者(?:呀|啊|，(?:早安|晚安|你好|早上好|晚上好))$/, '旅行者'],
+    [/^(?:这|那)(?:就)?是我的故事$/, '我的故事'],
+    [/^(?:[^，]{1,20}，)?我(?:来|想|要|可以)(?:给你们?)?(?:讲讲|说说|讲述)(?:我|自己)的故事$/, '我的故事'],
+    [/^(?:今[天晚]的?|天上的)?月亮(?:今[天晚])?(?:(?:真|好|很|真是|好像|又)(?:圆|亮|美|漂亮)|(?:也|还)?在(?:听|看|陪着?)我们(?:说话|聊天)?)(?:呀|啊|呢|了)?$/, '月亮'],
   ];
-  var SILENT_INTENTS = { code: 1, fact: 1 };
 
-  function intentOf(text) {
-    var t = String(text || '').trim();
-    if (!t || t.length > 60) return '';
-    for (var i = 0; i < INTENTS.length; i++) {
-      if (INTENTS[i][1].test(t)) return INTENTS[i][0];
+  function matchReply(text, exactOnly) {
+    var key = replyKey(text);
+    var question = /[?？]/.test(text);
+    var original = replyClips.get(key);
+    if (original && (!question || QUESTION_CLIP.test(key))) return original;
+    if (exactOnly || key.length > 60) return;
+    var confirm = CONFIRM_QUESTION.exec(key);
+    if (confirm) return replyClips.get(confirm[1]);
+    if (question || /[“”「」"'‘’]|数字|日期|如果|假如|[他她你]说|别说|不想/.test(key)) return;
+    for (var i = 0; i < REPLY_PHRASES.length; i++) {
+      var rule = REPLY_PHRASES[i];
+      if (rule[0].test(key)) return replyClips.get(rule[1]);
     }
-    return '';
   }
 
-  function resolveTemplate(intent, want) {
-    var ids = (bank.templates && bank.templates[intent]) || [];
+  /** 普通回复 → 0–2 段短片。没有可靠匹配的句子只显示文字。 */
+  function selectClips(text) {
+    var clean = String(text || '').trim();
+    if (!clean || technical(clean)) return [];
+    // 有跨句字幕（如 c0951）。先查整段，避免先念感谢短版再念带同一前缀的长版。
+    var whole = clean.length <= 280 && matchReply(clean, true);
+    if (whole) return [whole];
+    // 保留问号。跨句引文中的第二句也不能当成自己的话。
+    var head = clean.slice(0, 280);
+    // 截断的半句话可能改变原意，只取最后一个完整分句为止。
+    if (head.length < clean.length) head = head.replace(/[^。！？!?；;\n]+$/, '');
+    var parts = head
+      .replace(/“[^”]*(?:”|$)|「[^」]*(?:」|$)|‘[^’]*(?:’|$)|"[^"]*(?:"|$)/g, '「…」')
+      .match(/[^。！？!?；;\n]+[。！？!?；;]*/g) || [];
     var out = [];
-    for (var i = 0; i < ids.length && out.length < want; i++) {
-      var c = byId.get(ids[i]);
-      if (c) out.push(c);
+    for (var i = 0, count = 0; i < parts.length && count < 4 && out.length < MAX_CLIPS; i++) {
+      var s = parts[i].trim().replace(/[；;]+$/, '');
+      if (replyKey(s).length < 2) continue;
+      count++;
+      var clip = matchReply(s);
+      if (clip && !out.includes(clip)) out.push(clip);
     }
     return out;
-  }
-
-  function pickRetrieval(text, threshold) {
-    var q = normalize(text);
-    if (!q) return null;
-    var best = null;
-    var bestScore = 0;
-    byId.forEach(function (clip) {
-      var score = similarity(q, normalize(clip.text));
-      if (score > bestScore) {
-        bestScore = score;
-        best = clip;
-      }
-    });
-    if (!best || bestScore < threshold) return null;
-    return best;
-  }
-
-  /** 一句回复 → 0–2 段切片（对话回复用） */
-  function selectClips(text) {
-    var clean = String(text || '').slice(0, 280);
-    if (!clean.trim()) return [];
-    if (technical(clean)) return [];
-    var sentences = clean.split(/[。！？!?；;\n]+/).map(function (s) { return s.trim(); }).filter(function (s) { return s.length >= 2; });
-    var out = [];
-    for (var i = 0; i < sentences.length && i < 4 && out.length < MAX_CLIPS; i++) {
-      var s = sentences[i];
-      if (technical(s)) continue;
-      var intent = intentOf(s);
-      if (intent && SILENT_INTENTS[intent]) continue;
-      if (intent) {
-        var tpl = resolveTemplate(intent, MAX_CLIPS - out.length);
-        if (tpl.length) {
-          out = out.concat(tpl);
-          continue;
-        }
-      }
-      var threshold = s.length <= 12 ? (bank.thresholds ? bank.thresholds.short : 0.45) : (bank.thresholds ? bank.thresholds.long : 0.42);
-      var hit = pickRetrieval(s, threshold);
-      if (hit && !out.some(function (x) { return x.id === hit.id; })) out.push(hit);
-    }
-    return out.slice(0, MAX_CLIPS);
   }
 
   /* 播放看门狗：解码卡住 / 进程挂起时，音频既不给 pause 也不给 ended。
@@ -465,7 +419,7 @@
   var enabled = true;
   var lastText = '';
   var lastAt = 0;
-  var ownBubbleText = '';   // 自己弹的气泡文字（避免被气泡监听当成对话回复再念一遍）
+  var ownBubbleText = '';   // 仅供字幕收尾核对。新回复可能同文，按 view 区分归属。
   var ownBubbleTake = 0;    // 这一口气泡的号：同一句话被重播时，靠号区分谁才是当前这句
   var bubbleTakeSeq = 0;
   var ownBubbleView = null; // 气泡真正显示的那个 view：宿主弹了新气泡会换 view，旧尾巴据此失效
@@ -583,15 +537,19 @@
     lastAt = Date.now();
   }
 
-  function playClips(clips) {
+  function playClips(clips, reply) {
     if (!clips || !clips.length) return;
     enqueue(function () {
-      stopAudio();
-      var stride = clips.slice();
-      return stride.reduce(function (chain, clip) {
+      return clips.reduce(function (chain, clip, i) {
         return chain.then(function () {
+          if (reply && !replyCurrent(reply)) return;
+          if (i === 0) stopAudio();
           markRecent(clip);
-          return playClip(clip);
+          return playClip(clip, function () {
+            if (reply && !replyCurrent(reply)) return false;
+            recordPlayback('playing', reply ? 'reply' : 'speak', clip.id, reply);
+            if (reply && i === clips.length - 1) reply.done = true;
+          });
         });
       }, Promise.resolve());
     });
@@ -673,6 +631,7 @@
           }
           delete failedOfficialFiles[file];
           delete failedOfficialAt[file];
+          recordPlayback('playing', 'line', line.index);
           subsStarted = true;
           if (withBubble === false) return;
           var total = 0;
@@ -801,6 +760,13 @@
 
   function playLineClips(line, withBubble, shouldSpeak, lang = subLang) {
     if (typeof shouldSpeak === 'function' && !shouldSpeak()) return null;
+    // 整句文件不可用时，逐片记录实际起播的回退音频。缓冲期间作废的片段不计。
+    function playMapped(clip, onStart, onEnd) {
+      return playClip(clip, function () {
+        if (onStart && onStart() === false) return false;
+        recordPlayback('playing', 'line', clip.id);
+      }, onEnd);
+    }
     var segments = Array.isArray(line.s && line.s.zh) && line.s.zh.length ? line.s.zh : null;
     var hasClip = function (id) { return byId.has(id); };
     var hasMappedAudio = segments
@@ -834,7 +800,7 @@
           var onEnd = (i === wholeIds.length - 1)
             ? function (why) { if (why === 'ended') holdBubbleTail(wholeTake); else endOwnBubble(wholeTake); }
             : null;
-          return playClip(clip, onStart, onEnd);
+          return playMapped(clip, onStart, onEnd);
         });
       }, Promise.resolve());
     }
@@ -870,7 +836,7 @@
             var onEnd = (i === ids.length - 1 && segIndex === segCount - 1)
               ? function (why) { if (why === 'ended') holdBubbleTail(take); else endOwnBubble(take); }
               : null;
-            return playClip(clip, onStart, onEnd);
+            return playMapped(clip, onStart, onEnd);
           });
         }, Promise.resolve());
       });
@@ -961,6 +927,20 @@
     };
   }
 
+  // showWhisper 同步通知新气泡。自己的字幕和表情包不能占用回复序号或进入待播。
+  var showingOwnBubble = false;
+  function showOwnWhisper(sprite, text, ms, anim, stickerClip) {
+    showingOwnBubble = true;
+    try {
+      sprite.showWhisper(text, '', '', ms, anim, stickerClip);
+    } finally {
+      showingOwnBubble = false;
+    }
+    ownBubbleText = text;
+    ownBubbleTake = ++bubbleTakeSeq;
+    ownBubbleView = sprite.whisperView;
+  }
+
   function showBubble(text, ms, noAnim) {
     var sprite = getSprite();
     if (!sprite || typeof sprite.showWhisper !== 'function') return false;
@@ -974,19 +954,13 @@
       } catch (e) { /* 拿不到动画池就只弹气泡 */ }
     }
     try {
-      sprite.showWhisper(text, '', '', ms || 6000, anim);
-      ownBubbleText = text;
-      ownBubbleTake = ++bubbleTakeSeq;
-      ownBubbleView = sprite.whisperView;
+      showOwnWhisper(sprite, text, ms || 6000, anim);
       return true;
     } catch (e) {
       // 动画那条路出岔子（缺素材/池子坏了）就退回纯气泡，字幕不能丢
       console.warn('[columbina-voice] 弹气泡失败，改走纯气泡', e);
       try {
-        sprite.showWhisper(text, '', '', ms || 6000, false);
-        ownBubbleText = text;
-        ownBubbleTake = ++bubbleTakeSeq;
-        ownBubbleView = sprite.whisperView;
+        showOwnWhisper(sprite, text, ms || 6000, false);
         return true;
       } catch (e2) {
         console.warn('[columbina-voice] 纯气泡也失败', e2);
@@ -2136,7 +2110,7 @@
       '亲昵': 'なかよし', '俏皮': 'おちゃめ', '小动作': 'しぐさ', '心情': '気分',
       '余额档位': '残高レベル', '碎碎念表情': 'つぶやきスタンプ', '工作状态': '作業状態',
       '切换间隔': '切替間隔', '2D live 形象': '2D Live モデル', '原声台词': 'オリジナルボイス',
-      '碎碎念设置': 'つぶやき設定', '语言': '言語', '模型大小': 'モデルサイズ',
+      '原声碎碎念': '録音ボイスのつぶやき', '语言': '言語', '模型大小': 'モデルサイズ',
       '配音': '音声', '字幕': '字幕', '菜单': 'メニュー',
       '中文': '中国語', '日本語': '日本語', 'English': 'English',
       '开': 'オン', '关': 'オフ',
@@ -2159,7 +2133,7 @@
       "发一张 Q 版表情": "Q 版スタンプを一枚",
       '天气': '天気', '今天的天气': '今日の天気', '重新定位': '位置情報を更新',
       '音量': '音量', '静音：开': 'ミュート：オン', '静音：关': 'ミュート：オフ',
-      '碎碎念：开': 'つぶやき：オン', '碎碎念：关': 'つぶやき：オフ',
+      '原声碎碎念：开': '録音ボイス：オン', '原声碎碎念：关': '録音ボイス：オフ',
       '夜间勿扰': 'おやすみモード', '开启勿扰': 'おやすみモードをオン', '关闭勿扰': 'おやすみモードをオフ',
       '播报一次': '1回読み上げる', '按网络重新认城市': 'ネットから都市を再取得',
       '待机动作': '待機モーション', '精选（推荐）': 'おすすめ', '当前形象全部动作': 'このモデルの全動作', '自己选…': '自分で選ぶ', '选择动作…': 'モーションを選ぶ',
@@ -2173,7 +2147,7 @@
       '亲昵': 'Affection', '俏皮': 'Playful', '小动作': 'Gestures', '心情': 'Mood',
       '余额档位': 'Balance tiers', '碎碎念表情': 'Whisper faces', '工作状态': 'Work status',
       '切换间隔': 'Switch interval', '2D live 形象': '2D live model', '原声台词': 'Voice lines',
-      '碎碎念设置': 'Whisper settings', '语言': 'Language', '模型大小': 'Model size',
+      '原声碎碎念': 'Recorded whispers', '语言': 'Language', '模型大小': 'Model size',
       '配音': 'Voice', '字幕': 'Subtitles', '菜单': 'Menu',
       '中文': 'Chinese', '日本語': 'Japanese', 'English': 'English',
       '开': 'On', '关': 'Off',
@@ -2196,7 +2170,7 @@
       '发一张 Q 版表情': 'Send a chibi sticker',
       '天气': 'Weather', '今天的天气': "Today's weather", '重新定位': 'Refresh location',
       '音量': 'Volume', '静音：开': 'Mute: on', '静音：关': 'Mute: off',
-      '碎碎念：开': 'Whisper: on', '碎碎念：关': 'Whisper: off',
+      '原声碎碎念：开': 'Recorded whispers: on', '原声碎碎念：关': 'Recorded whispers: off',
       '夜间勿扰': 'Quiet hours', '开启勿扰': 'Turn on', '关闭勿扰': 'Turn off',
       '播报一次': 'Ask now', '按网络重新认城市': 'Re-detect from network',
       '待机动作': 'Idle actions', '精选（推荐）': 'Curated', '当前形象全部动作': 'All actions', '自己选…': 'Pick my own…', '选择动作…': 'Choose actions…',
@@ -2209,6 +2183,12 @@
     ja: {
       "省电模式": "省電力モード",
       "声音": "音声", "外观": "外観", "素材": "素材", "台词": "台詞", "关闭": "閉じる",
+      "播放记录": "再生履歴", "暂无播放记录": "再生履歴はありません",
+      "仅本次运行 · 不含对话正文": "今回の起動中のみ · 会話の本文は含みません",
+      "回复": "返信", "点播": "手動再生", "原声片段": "ボイス断片", "开始播放": "再生開始",
+      "等待上一段": "再生待ち", "等待间隔": "間隔待ち", "气泡已换或已收起": "吹き出し変更・終了",
+      "窗口已隐藏": "ウィンドウ非表示", "气泡不可见": "吹き出し非表示", "气泡在窗外": "吹き出しが範囲外",
+      "工作提示优先": "作業表示を優先", "无匹配片段": "該当ボイスなし",
       "只有一套形象": "モデルは1種類です", "张": "枚", "开始时间": "開始時刻", "结束时间": "終了時刻",
       "语音包与素材": "ボイスパックと素材",
       "自检 / 修复": "チェック／修復",
@@ -2241,6 +2221,7 @@
       "」的动作": "」に一致するモーションはありません",
       "跟随菜单": "メニューに合わせる",
       "碎碎念": "つぶやき",
+      "原声碎碎念": "録音ボイスのつぶやき",
       "开口说话": "しゃべる",
       "静音": "ミュート",
       "勿扰": "おやすみモード",
@@ -2432,6 +2413,12 @@
     en: {
       '省电模式': 'Power saver',
       '声音': 'Sound', '外观': 'Look', '素材': 'Assets', '台词': 'Lines', '关闭': 'Close',
+      '播放记录': 'Playback log', '暂无播放记录': 'No playback events yet',
+      '仅本次运行 · 不含对话正文': 'This session only · No message text',
+      '回复': 'Reply', '点播': 'Manual', '原声片段': 'Voice clip', '开始播放': 'Started',
+      '等待上一段': 'Waiting for audio', '等待间隔': 'Cooldown', '气泡已换或已收起': 'Bubble changed or closed',
+      '窗口已隐藏': 'Window hidden', '气泡不可见': 'Bubble hidden', '气泡在窗外': 'Outside window',
+      '工作提示优先': 'Work status active', '无匹配片段': 'No matching clip',
       '只有一套形象': 'One model available', '张': 'images', '开始时间': 'Start time', '结束时间': 'End time',
       '语音包与素材': 'Voice pack & assets',
       '自检 / 修复': 'Check / repair',
@@ -2464,6 +2451,7 @@
       '没有匹配「': 'No motion matches "',
       '」的动作': '"',
       '碎碎念': 'Whisper',
+      '原声碎碎念': 'Recorded whispers',
       '开口说话': 'Speak',
       '静音': 'Mute',
       '勿扰': 'Quiet',
@@ -3024,7 +3012,7 @@
       if (prefix && node.label.indexOf(prefix) === 0) node.label = node.label.slice(prefix.length);
     }
     // 菜单里的「碎碎念」有两层意思：动作树那一组是表情动画，顶栏那个是设置入口。
-    // 给表情那组改名加注，免得跟「碎碎念设置」混在一起。
+    // 给表情那组改名加注，免得跟「原声碎碎念」混在一起。
     if (node.label === '碎碎念' && Array.isArray(node.children) && node.children.length) {
       var allAnim = true;
       for (var c = 0; c < node.children.length; c++) {
@@ -3127,8 +3115,15 @@
   }
 
   // ---------- 闲暇一下 · 娅娅的表情包时刻 ----------
-  // 246 段动图一个池子（四套形象的动作 + 官方动作），随机抽；配图用 12 张共用 memes。
-  // 只要求：气泡是我们自己弹的（登记 ownBubbleText），别让它被当成对话回复去念语音。
+//#region pet/stickers
+// 表情包用当前形象的全部动作，独立于自动待机的精选和自选列表。
+function stickersForSkin(stickers, skin) {
+	if (!skin || !stickers?.length) return [];
+	const clips = new Set(skin.pool?.length ? skin.pool : skin.tree?.idle);
+	return stickers.filter(item => clips.has(item.clip));
+}
+//#endregion
+  // 表情包配文也要登记自己的 view，避免被当成对话回复配音。
   var stickerList = bank.stickers || [];
 
   // ---------- 内置设置面板 ----------
@@ -3247,7 +3242,17 @@ ${petPanelColors(".cv-settings .cv-card")}
     if (document.getElementById('columbina-voice-panel-style')) return;
     var style = document.createElement('style');
     style.id = 'columbina-voice-panel-style';
-    style.textContent = settingsCss();
+    style.textContent = settingsCss() + `
+.cv-settings .cv-log{font-size:12px;margin-top:4px}
+.cv-settings .cv-log summary{cursor:pointer;color:var(--link);padding:4px 0;font-weight:600}
+.cv-settings .cv-log summary:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+.cv-settings .cv-log ol{max-height:154px;overflow:auto;margin:6px 0 0;padding:0;scrollbar-width:thin;
+  font-variant-numeric:tabular-nums;user-select:text}
+.cv-settings .cv-log li{display:grid;grid-template-columns:minmax(4.2em,auto) 1fr auto;align-items:center;
+  gap:8px;padding:6px 0;border-top:1px solid var(--edge)}
+.cv-settings .cv-log li span{color:var(--muted);font-size:11px}
+.cv-settings .cv-log li b{font-weight:500;color:var(--link);text-align:right}
+`;
     document.head.appendChild(style);
   }
 
@@ -3593,6 +3598,23 @@ ${petPanelColors(".cv-settings .cv-card")}
       '" role="switch" aria-checked="' + !!on + '" aria-label="' + cvEscape(panelTr(label)) + '"></button></div>';
   }
 
+  function refreshPlaybackLog() {
+    var list = panelEl?.querySelector('.cv-log[open] ol');
+    if (!list) return;
+    var labels = {
+      reply: '回复', line: '台词', speak: '点播', whisper: '原声片段',
+      playing: '开始播放', 'wait-audio': '等待上一段', 'wait-cooldown': '等待间隔',
+      replaced: '气泡已换或已收起', hidden: '窗口已隐藏', invisible: '气泡不可见',
+      outside: '气泡在窗外', work: '工作提示优先', 'no-match': '无匹配片段',
+    };
+    list.innerHTML = playbackEvents.slice().reverse().map(function (row) {
+      var source = panelTr(labels[row.source]) + (row.reply ? ' #' + row.reply : '');
+      var action = panelTr(labels[row.event]) + (row.id != null ? ' · ' + row.id : '');
+      return '<li><span>+' + (row.ms / 1000).toFixed(1) + 's</span>' + cvEscape(source) +
+        '<b>' + cvEscape(action) + '</b></li>';
+    }).join('') || '<li>' + panelTr('暂无播放记录') + '</li>';
+  }
+
   function renderPanel() {
     if (!panelEl) return;
     var target = document.getElementById('cv-body');
@@ -3606,9 +3628,10 @@ ${petPanelColors(".cv-settings .cv-card")}
       button.textContent = panelTr(settingsLinks[i][1]);
     });
     var keepScroll = target.scrollTop; // 重建会把滚动位置清零，先记下来
+    var logOpen = target.querySelector('.cv-log')?.open;
     target.innerHTML = [
       '<section class="cv-block">',
-      '<div class="cv-sec" data-sec="voice">' + panelTr('碎碎念') + '</div>',
+      '<div class="cv-sec" data-sec="voice">' + panelTr('原声碎碎念') + '</div>',
       '<div class="cv-row"><span class="cv-lab">' + panelTr('开口说话') + '</span>',
       panelSwitch('enabled', '开口说话', enabled),
       '<div class="cv-row"><span class="cv-lab">' + panelTr('间隔') + '</span>',
@@ -3621,6 +3644,8 @@ ${petPanelColors(".cv-settings .cv-card")}
       '<span class="cv-val" id="cv-vol-val">' + volumeLabel() + '</span></div>',
       '<div class="cv-row"><span class="cv-lab">' + panelTr('静音') + '</span>',
       panelSwitch('mute', '静音', mutedPref),
+      '<details class="cv-log"' + (logOpen ? ' open' : '') + '><summary>' + panelTr('播放记录') + '</summary>',
+      '<div class="cv-hint">' + panelTr('仅本次运行 · 不含对话正文') + '</div><ol></ol></details>',
       '</section><section class="cv-block">',
       '<div class="cv-sec" data-sec="quiet">' + panelTr('夜间勿扰') + '</div>',
       '<div class="cv-row"><span class="cv-lab">' + panelTr('勿扰') + '</span>',
@@ -3672,6 +3697,8 @@ ${petPanelColors(".cv-settings .cv-card")}
       '<button class="cv-chip" data-act="weather-today">' + panelTr('播报一次') + '</button></div>',
       '</section>',
     ].join('');
+    target.querySelector('.cv-log')?.addEventListener('toggle', refreshPlaybackLog);
+    if (logOpen) refreshPlaybackLog();
     refreshAssets();
     target.scrollTop = keepScroll;
   }
@@ -4021,19 +4048,18 @@ ${petPanelColors(".cv-settings .cv-card")}
   function idleTime() {
     var sprite = getSprite();
     installWorkGuard(sprite);
-    if (!sprite || !stickerList.length) return false;
-    var pick = stickerList[Math.floor(Math.random() * stickerList.length)];
+    var pool = stickersForSkin(stickerList, currentSkin());
+    if (!sprite || !pool.length) return false;
+    var pick = pool[Math.floor(Math.random() * pool.length)];
     var text = String(pick.text || '');
     var ms = Math.min(6500, 3600 + text.length * 110);
-    // 这段气泡是我们自己弹的：登记成「自己的」，否则气泡监听会把它当成对话回复再念一遍语音
-    ownBubbleText = text;
     lastText = text;
     subtitleUntil = Date.now() + ms + 260;   // 表情包配文也占着气泡，工作提示别来抢
     holdWorkBubble(sprite, ms);
     try {
       if (typeof sprite.showWhisper === 'function') {
-        // anim=false：气泡自己配图（12 张共用 memes 的键），动作由下面 playOnce 负责
-        sprite.showWhisper(text, pick.meme || '', '', ms, false);
+        // 只传本地索引中的动作名，气泡和角色共用同一段素材。
+        showOwnWhisper(sprite, text, ms, false, pick.clip);
       }
     } catch (e) {
       console.warn('[columbina-voice] 表情包时刻气泡失败', e);
@@ -4209,11 +4235,11 @@ ${petPanelColors(".cv-settings .cv-card")}
     if (intervals.indexOf(clampInterval(intervalSec)) < 0) intervals.push(clampInterval(intervalSec));
     intervals.sort(function (a, b) { return a - b; });
     return {
-      label: '碎碎念设置',
+      label: '原声碎碎念',
       hint: '开关 / 间隔 / 选台词',
       children: [
         {
-          label: trText(enabled ? '碎碎念：开' : '碎碎念：关'),
+          label: trText(enabled ? '原声碎碎念：开' : '原声碎碎念：关'),
           hint: trText('点一下切换'),
           action: 'columbina-whisper-toggle',
           __columbinaWhisperToggle: true,
@@ -4444,7 +4470,7 @@ ${petPanelColors(".cv-settings .cv-card")}
     return true;
   }
 
-  // ---------- 碎碎念：按场合挑一段，字幕与语音同源 ----------
+  // ---------- 原声碎碎念：按场合挑一段，字幕与语音同源 ----------
   function scenePool(scene) {
     var labels = SCENE_POOLS[scene] || SCENE_POOLS.musing;
     var out = [];
@@ -4633,53 +4659,107 @@ ${petPanelColors(".cv-settings .cv-card")}
     markRecent(clip);
     enqueue(function () {
       stopAudio();
-      return playClip(clip);
+      return playClip(clip, function () { recordPlayback('playing', 'whisper', clip.id); });
     });
     return clip;
   }
 
   // ---------- 对话回复 → 说话 ----------
-  var watchTimer = null;
-  function checkBubble() {
-    if (lineLocked()) return;                     // 正在念整句/原声台词，别把气泡当成对话回复
-    var el = document.querySelector('.pet-bubble');
-    if (!el || !el.classList.contains('is-on')) {
-      lastText = '';
-      if (el && !lineLocked()) ownBubbleText = '';
-      return;
-    }
-    var text = (el.textContent || '').trim();
-    if (!text) return;
-    // 干活中：这条气泡是 dsh-pet 的工作状态提示（「正在处理任务呢」…），不是对话回复，
-    // 记成自己的文本，既不配音也不会在之后被当成新回复补念。
+  var nativeWindow = typeof petWindowVisibility === 'undefined' ? null : petWindowVisibility;
+  var replyTimer = null;
+  var latestReply = null;
+  var replySeq = 0;
+  var playbackEvents = [];
+  var playbackStart = Date.now();
+
+  // 只保留本窗口最近的事件，不保存对话、字幕、账号或请求地址。
+  function recordPlayback(event, source, id, reply) {
     var sprite = getSprite();
-    var workText = sprite && sprite.workText ? String(sprite.workText).trim() : '';
-    if (inWorkStatus() || (workText && text === workText)) {
-      ownBubbleText = text;
-      lastText = text;
-      return;
+    playbackEvents.push({
+      ms: Date.now() - playbackStart, event: event, source: source, id: id ?? null,
+      reply: reply ? reply.seq : null, windowHidden: !!nativeWindow?.hidden,
+      pageHidden: !!document.hidden, bubbleOn: !!sprite?.whisperOn,
+    });
+    if (playbackEvents.length > 48) playbackEvents.shift();
+    if (panelEl) refreshPlaybackLog();
+  }
+
+  function discardReply(reply, why) {
+    if (!reply.done) {
+      reply.done = true;
+      recordPlayback(why, 'reply', null, reply);
     }
+    return false;
+  }
+
+  // 排队、缓冲、两段间都可能撤下或换成同文的新气泡，认创建时的 view。
+  function replyCurrent(reply) {
+    if (reply.done) return false;
+    if (nativeWindow?.hidden || document.hidden) return discardReply(reply, 'hidden');
+    var sprite = getSprite();
+    if (reply !== latestReply || !sprite?.whisperOn || sprite.whisperView !== reply.view) {
+      return discardReply(reply, 'replaced');
+    }
+    if (inWorkStatus()) return discardReply(reply, 'work');
+    var el = sprite.bubble;
+    if (!el || !el.classList.contains('is-on') || el.textContent.trim() !== reply.view[0]?.text?.trim() ||
+        !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return discardReply(reply, 'invisible');
+    var rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0 || rect.right <= 0 || rect.bottom <= 0 ||
+        rect.left >= innerWidth || rect.top >= innerHeight) return discardReply(reply, 'outside');
+    return true;
+  }
+
+  function checkBubble(reply) {
+    if (!replyCurrent(reply)) return;
+    // 不抢正在播放的声音。队列结束时只重查最后一个还在屏幕上的回复。
     if (speaking) {
-      // 自己正在念（碎碎念/台词）：这期间气泡里换的字是工作文案或自己的字幕，别当成新回复去配音，
-      // 否则 playClips 会 stopAudio，把正在念的碎碎念当场掐掉。
-      ownBubbleText = text;
-      lastText = text;
+      recordPlayback('wait-audio', 'reply', null, reply);
+      queue.then(function () { checkBubble(reply); });
       return;
     }
-    if (text === ownBubbleText) return;            // 自己弹的碎碎念，已经配过音了
-    if (text === lastText) return;
-    if (Date.now() - lastAt < COOLDOWN_MS) return;
+    var remaining = Math.max(lastAt + COOLDOWN_MS, lineLockUntil) - Date.now();
+    if (remaining > 0) {
+      recordPlayback('wait-cooldown', 'reply', null, reply);
+      replyTimer = setTimeout(function () { checkBubble(reply); }, remaining);
+      return;
+    }
+    var text = reply.view[0].text.trim();
+    var clips = selectClips(text);
+    if (!clips.length) return discardReply(reply, 'no-match');
     lastText = text;
     lastAt = Date.now();
-    var clips = selectClips(text);
-    if (!clips.length) return;
-    playClips(clips);
-    scheduleWhisper(); // 刚说过话，碎碎念往后推
+    playClips(clips, reply);
+    scheduleWhisper();
   }
 
   function onBubbleChange() {
-    if (watchTimer) clearTimeout(watchTimer);
-    watchTimer = setTimeout(checkBubble, STABLE_MS);
+    var view = getSprite()?.whisperView;
+    if (!view || view === latestReply?.view) return;
+    clearTimeout(replyTimer);
+    if (latestReply) discardReply(latestReply, 'replaced');
+    // 只展示的 AI 碎碎念也会顶掉上一条聊天，先撤掉旧排队，再跳过这条。
+    if (showingOwnBubble || view === ownBubbleView || view[0]?.source === 'ai-whisper') {
+      latestReply = null;
+      return;
+    }
+    var reply = latestReply = { view: view, seq: ++replySeq };
+    if (nativeWindow?.hidden || document.hidden) return discardReply(reply, 'hidden');
+    replyTimer = setTimeout(function () { checkBubble(reply); }, STABLE_MS);
+  }
+
+  function onReplyVisibility() {
+    if (!nativeWindow?.hidden && !document.hidden) return;
+    clearTimeout(replyTimer);
+    // 即使很快恢复，也不能补播隐藏前排队的切片或隐藏期间收到的回复。
+    if (latestReply) discardReply(latestReply, 'hidden');
+  }
+
+  function watchReplies() {
+    document.addEventListener('pet:whisper', onBubbleChange);
+    document.addEventListener('visibilitychange', onReplyVisibility);
+    nativeWindow?.addEventListener('visibilitychange', onReplyVisibility);
+    onBubbleChange();
   }
 
   // ---------- 对外接口 ----------
@@ -4711,13 +4791,14 @@ ${petPanelColors(".cv-settings .cv-card")}
     scaleChoices: SCALE_CHOICES.slice(),
     langs: LANGS.slice(),
     stickers: stickerList.length,
-    stickerPool: function () { return stickerList.length; },
+    stickerPool: function () { return stickersForSkin(stickerList, currentSkin()).length; },
     animInterval: function (ms) {
       if (typeof ms === 'number') return writeAnimInterval(ms);
       return animIntervalMs;
     },
     animIntervalChoices: ANIM_INTERVAL_CHOICES.slice(),
     get speaking() { return speaking; },
+    playbackLog: function () { return playbackEvents.map(function (entry) { return { ...entry }; }); },
     get clips() { return bank.clips.length; },
     get lines() { return lineList.length; },
     get last() { return lastText; },
@@ -4801,14 +4882,7 @@ ${petPanelColors(".cv-settings .cv-card")}
   };
 
   // ---------- 启动 ----------
-  var observer = new MutationObserver(onBubbleChange);
-  observer.observe(document.body, {
-    subtree: true,
-    childList: true,
-    characterData: true,
-    attributes: true,
-    attributeFilter: ['class'],
-  });
+  watchReplies();
 
   // 菜单补丁：PetShared 已就绪（shared-core.js 比本脚本先加载）；万一没挂上再补几次
   if (!installMenu()) {

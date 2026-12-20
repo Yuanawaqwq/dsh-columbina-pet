@@ -255,6 +255,34 @@ async function run(root) {
     { type: 'chunk', chunk: { type: 'usage', usage: seq === 2 ? zeroTotal : usage } },
   ] } });
   const route = { ...selection, model: 'large', extras: 'private-config' };
+  // 两代 sessionQuery 读同一对父子会话。子会话重复父事件 A，再用另一模型新增 B。
+  const parent = event(0), child = event(1);
+  child.data.message.source.model = 'large';
+  child.data.usage = { ...usage, cacheReadTokens: 2 };
+  for (const method of ['inspectSession', 'observeSession']) {
+    const disposed = [];
+    const service = {
+      listSessions: () => ['parent', 'child'].map(id => ({ header: { id } })),
+      [method](id, read) {
+        const events = id === 'parent' ? [parent] : [parent, child];
+        const inheritedEventCount = events.length - 1;
+        if (method === 'inspectSession') return read({ inheritedEventCount, snapshotEvents: () => events });
+        return { inheritedEventCount, events, [Symbol.dispose]() { disposed.push(id); } };
+      },
+    };
+    const ledger = createUsageLedger(root, method, { sessions: () => service });
+    for (let round = 1; round <= 2; round++) {
+      await api(ledger, { type: 'history' });
+      while ((await get('progress=1', ledger)).history.running) await new Promise(resolve => setImmediate(resolve));
+      const { total, models, history } = await get('range=all', ledger);
+      assert.deepEqual([history.done, history.failed, total.calls, total.total], [2, 0, 2, 47]);
+      assert.deepEqual(models.map(m => [m.model, m.calls, m.read, m.total]),
+        [['small', 1, 7, 26], ['large', 1, 2, 21]]);
+      assert.equal(total.cacheHitRate, 9 / 37);
+      if (method === 'observeSession') assert.deepEqual(disposed.splice(0), ['parent', 'child']);
+    }
+    pass++;
+  }
   const released = [];
   const tracked = createUsageLedger(root, 'attempts', { sessions: () => ({
     listSessions: () => ['fork', 'bad'].map(id => ({ header: { id } })),

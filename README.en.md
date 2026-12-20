@@ -11,7 +11,7 @@ Four sprite sets · 77 official voice lines in three languages · Weather report
 <p><a href="README.md">中文</a> | <strong>English</strong> | <a href="README.ja.md">日本語</a></p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-a98cc9.svg)](LICENSE)
-![DSH](https://img.shields.io/badge/DSH-0.2.x%20%7C%200.3.0--rc.2-a98cc9.svg)
+![DSH](https://img.shields.io/badge/DSH-0.2.x%20%7C%200.3.0--rc.4-a98cc9.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-a98cc9.svg)
 
 <br />
@@ -56,6 +56,14 @@ Let me put the expectations up front:
 
 > Version-by-version details live in [CHANGELOG.md](./CHANGELOG.md); downloadable packages are on [Releases](https://github.com/Yuanawaqwq/dsh-columbina-pet/releases). Recent releases get a section here explaining **what changed and whether you need to touch your settings**.
 
+### 1.3.1
+
+Compatible with DeepSeek Harness **0.2.0-rc.1–rc.2, 0.2.1-rc.1–rc.5, 0.2.2-rc.1–rc.5 and 0.3.0-rc.1–rc.4**. This update adds support for 0.3.0 RC3 and RC4. Requires Node.js 22.12.0 or later. Fully quit and reopen DSH and refresh any open web pages. Your preferences, selected lines and complete voice packs carry over.
+
+- **AI whispers are silent**, whether scheduled or requested manually, with or without an image. If scheduling was enabled before the update, model calls may resume and consume quota. Turn off AI whispers in Settings → Pet Config to stop scheduled generation.
+- **Desktop chat replies use matching clips.** Exact lines take priority. The pet distinguishes questions, negation and who is speaking. A mention of the moon no longer triggers “my story”. Redrawing a bubble no longer replays the reply. Hiding the window prevents new clips from starting, and restoring it skips old replies.
+- **Tray, bridge and stickers.** Fixes lingering tray icons and long waits after failed bridge callbacks. Sticker time uses the active sprite set and previews the first frame. The desktop playback log shows recent sources without saving message text.
+
 ### 1.3.0
 
 This release brings together several rounds of maintenance and new features: a new Usage center, a refreshed settings panel with shared light and dark themes, support for DSH 0.3.0-rc.2, and fixes for configuration saving and compatibility. Fully quit and reopen DSH after upgrading. Your settings, preferences and voice library are kept; there is no need to download the voice pack again.
@@ -92,6 +100,8 @@ This maintenance release improves preference saving, weather reports, and deskto
 - **Preferences and drafts.** Hosts sharing a preference store on the same machine validate both the revision and the store identity before saving. Unsaved changes can be archived when the store changes, then restored and explicitly saved when returning to the original store.
 - **Weather and subtitles.** Changing the location invalidates stale forecasts and subtitles. A manually requested desktop weather line waits for the current line to finish. Subtitles remain available if a recording fails and there is no matching clip.
 - **Diagnostics.** The `diagLog` setting can change while DSH is running. Desktop playback failures, queueing, and watchdog timeouts are logged.
+- **Desktop playback log.** Right-click the pet, choose “Volume → Custom volume…” and expand “Playback log” to see playback sources, reply numbers, clip or line IDs, and reasons for waits or skips. Times are relative to voice module startup. Each window keeps the last 48 events in memory. The log excludes chat text and is never saved or uploaded.
+- **Minimizing or hiding a desktop window** stops new reply audio there. The current clip can finish. Missed replies stay silent after you restore the window. Automatic AI requests pause when no view of that pet remains visible. Manual playback and scheduled original voice lines keep their usual behavior.
 - **Voice-pack installation.** Concurrent installs in separate DSH homes keep separate temporary downloads and clean them up after installation.
 - **Verification.** 29 test files and 1,545 assertions.
 
@@ -148,9 +158,15 @@ Right-click the pet to open the **Settings panel**. The shortcuts jump to Sound,
 - Under "Voice lines" you can tick which lines may play (select all / select none / one by one); the choice lands in `prefs.json`.
 - **Entry shape (1.2.3)**: under Japanese or English each entry shows that language's official line title (`Chat: Singing` / `世間話・歌`) plus a body preview; titles follow the in-game text, and when the game gives a group one shared title, it is written as "title + index" (`Elemental Skill · 1` / `元素スキル・1`).
 
-### Idle chatter
+### AI whispers and recorded whispers
 
-- Entry: "Idle chatter settings" in the context menu.
+AI whispers display text and an optional image in a silent bubble. Desktop chat replies can still play a matching clip. If no clip fits, the reply stays silent. Recorded whispers, manual voice playback and weather reports keep their own sound settings.
+
+In DSH Settings → Pet Config, select a pet, check “AI whispers” and save. “A quiet moment · sticker time” picks an animation and caption from the current sprite set, independently of idle preferences. The bubble shows the first frame of that clip. This action makes no model request.
+
+Recorded whispers play locally without calling a model. Each pet’s `whisperEnabled` setting controls scheduled AI messages. It defaults to off. When enabled, these messages can consume model quota. The timer starts when at least one web page or desktop window reports that the pet is visible. The first message after showing or resuming the pet waits a full `eventsRefreshSec.whisper` interval (240 seconds by default). Hiding all views pauses the timer. Missed messages are skipped, as are intervals when the same pet still has an automatic request in progress. Refresh pages left open during an update. Manual requests work independently of the timer.
+
+- Entry: "Recorded whispers" in the context menu.
 - Ten scene pools (greeting / midnight / comfort / thanks / question / play / friend / bedtime / serious / playful), drawn by the current time and recent appearance rate, never repeating back to back.
 - The interval is adjustable from 60–180 seconds (default 90); the first 12 seconds after launch stay quiet (scheduled only once per page session).
 - **Subtitles (1.2.1)**: idle-chatter subtitles live in their own overlay attached to `body`, so an ancestor's `transform` / `overflow` can no longer clip them; while the pet is dragged or flung, `requestAnimationFrame` keeps them in step; the display time follows the audio's **actual playback progress** (`timeupdate`), so the subtitle is withdrawn as soon as the line ends instead of after a fixed 3.6 seconds. While it plays, F12 logs `[dsh-pet] 字幕跟音频 duration=…` and `[dsh-pet] 字幕收起（计划 …ms）`, so you can tell which branch was taken.
@@ -229,7 +245,7 @@ Right-click the pet and choose **Usage center**. Drag either panel by its title 
 
 | Item | Requirement |
 | --- | --- |
-| DSH | 0.2.x, 0.3.0-rc.1 and 0.3.0-rc.2 (web UI, desktop helper and local session statistics tested in an isolated 0.3.0-rc.2 host with the development build) |
+| DSH | Release candidates tested in isolation include 0.2.0-rc.1–rc.2, 0.2.1-rc.1–rc.5, 0.2.2-rc.1–rc.5, 0.3.0-rc.1–rc.4 |
 | Node.js | ≥ 22.12 |
 | OS | Windows / macOS / Linux |
 | Electron | 43.3.0 (downloaded automatically on first run, or manually `node scripts/ensure-electron.mjs`) |
@@ -357,11 +373,11 @@ Then add it to the profile's `package.json`:
 
 **Quit DSH completely and start it again** (closing the window or refreshing the page does not count as a restart).
 
-### Install from npm (1.3.0)
+### Install from npm (1.3.1)
 
 ```bash
 cd ~/.dsh/profiles/<你的 profile>
-npm install dsh-columbina-pet@1.3.0
+npm install dsh-columbina-pet@1.3.1
 ```
 
 Once it is installed, add `dsh-columbina-pet` to the profile's `dsh.profile.bundles` the same way, then **quit DSH completely and open it again**.
@@ -579,7 +595,7 @@ If that feels like too much trouble, just message [六硬币的好活](https://s
 | Idle motion | curated / every motion of the current sprite set / pick your own… |
 | Real physics: on / off | when off she is not thrown, does not bounce, and stops on landing |
 | Original voice lines | tick the lines she is allowed to say, grouped by scene |
-| Idle chatter settings | on / off, interval (60–180 s), choose the lines |
+| Recorded whispers | on / off, interval (60–180 s), choose the lines |
 
 > The desktop menu also has window-related items such as "Display position"; the web menu's entries, order and wording are aligned with the desktop one (since 1.2.1).
 

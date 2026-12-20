@@ -34,6 +34,9 @@ for (const name of [
 	"balance/tone", "balance/parse", "balance/handlers/money", "balance/handlers/points",
 	"balance/handlers/windows", "balance/handlers/index", "balance/percent", "balance/view", "balance/notice"
 ]) sync(core, "src/shared/" + name + ".ts");
+sync(core, "pet/sticker-preview");
+sync(core, "pet/whisper-view");
+sync(voice, "pet/stickers");
 sync(voice, "pet/labels");
 sync(voice, "pet/settings");
 const usage = read(helper + "/usage.js");

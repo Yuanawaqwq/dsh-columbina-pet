@@ -20,7 +20,7 @@
  * 数据通道（bridge 模式，DSH_PET_BRIDGE=1 由宿主注入）：
  * 渲染端不再直连宿主 WebServer（DSH Desktop 2.0.3+ 的浏览器访问闸门会拦无令牌裸 HTTP）——
  * 本进程注册自定义 scheme `dsh-columbina-pet-bridge://`，protocol.handle 收到渲染端请求后
- * 经 stdin/stdout JSON 行协议转发宿主（helper-process.ts 的 BridgeHandler），
+ * 经 stdout JSON 行转发宿主，宿主通过本机 HTTP 回调应答。IPC 只发送退出或投递失败通知。
  * 宿主用与 HTTP 路由同一份 handlePetRoute 应答；素材应答带文件绝对路径，本进程读盘返回。
  * 无 DSH_PET_BRIDGE（手动 start-desktop / 开发流）时保持旧路径：渲染端直接 HTTP 访问宿主。
  *
@@ -50,7 +50,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { readFileSync, writeFileSync } = require('node:fs');
 const fsPromises = require('node:fs/promises');
-const { handleBridgeRequest } = require('./bridge-request.js');
+const { createBridgeClient, handleBridgeRequest } = require('./bridge-request.js');
 // 点击穿透兜底通道的纯判定（不依赖 Electron 的 forward 鼠标钩子；见文件头注释）
 const { decideWindowIgnore, pointerZone } = require('./pointer-target.js');
 // 置顶看门狗：WS_EX_TOPMOST 只是样式位，不等于窗口真的在置顶带（见 topmost-watchdog.js 头部）
@@ -97,10 +97,12 @@ const DPI_MARK = 'dsh-pet-primary-scale:';
 //      渲染端崩了/根本没起来时一次写都不会发生，只有 ② 能收敛。
 // 两条路都只经 exitForDeadHost()，且只退一次。
 let hostGone = false;
+let tray = null;
 /** 宿主没了 → 立刻退出。这里**不能**再打日志：管道已经断了，写只会再踩一次同一个错误 */
 function exitForDeadHost() {
   if (hostGone) return;
   hostGone = true;
+  destroyTray();
   app.exit(0); // 宿主消失是"环境要求我退"，不是自身崩溃，退出码 0
 }
 
@@ -451,6 +453,13 @@ function createPetWindows() {
     // 导致大宠物移动盖过小宠物时小宠物显示为"消失"。关闭后台节流，让被遮挡
     // 窗口持续渲染，移开遮挡后立刻恢复显示。
     win.webContents.setBackgroundThrottling(false);
+    // 后台仍在渲染时，最小化也可能保持 document.hidden === false。
+    // 每个窗口只通知自己的页面。重载后补发快照，避免漏掉早于脚本注册的 show。
+    function reportVisibility() {
+      if (!win.isDestroyed()) win.webContents.send('pet:window-visible', win.isVisible() && !win.isMinimized());
+    }
+    for (const event of ['show', 'restore', 'hide', 'minimize']) win.on(event, reportVisibility);
+    win.webContents.on('did-finish-load', reportVisibility);
     win.webContents.on('console-message', (event) => {
       const message = event.message;
       if (typeof message === 'string' && message.startsWith('[columbina-playback] ')) {
@@ -469,15 +478,20 @@ function createPetWindows() {
     // 默认整窗点击穿透（renderer 在光标进/出身体命中区时经 IPC 翻转可交互）；
     // forward:true 保证穿透期间 mousemove 仍转发进渲染端做命中判定。
     setWindowIgnore(win, true);
-    win.once('ready-to-show', () => win.showInactive());
+    // 两个启动信号只允许第一次显示窗口，不能把已经隐藏或最小化的窗口再拉起来。
+    let shown = false;
+    function showInitially() {
+      if (shown || win.isDestroyed()) return;
+      shown = true;
+      if (!win.isVisible() && !win.isMinimized()) win.showInactive();
+    }
+    win.once('ready-to-show', showInitially);
     // [#55 兜底显示] paintWhenInitiallyHidden:false 时渲染器可能不产出首帧，ready-to-show 便永不触发
     // （Electron 文档原文：ready-to-show "will never fire if you use paintWhenInitiallyHidden: false"），
     // 而 show() 只挂在它上面 → 窗口永远隐藏（进程活着、宠物逻辑照跑，桌面上什么都没有）。
     // 页面加载完成后强制兜底一次；zoomFactor 的设置在更早注册的 did-finish-load 里，顺序不受影响。
     win.webContents.once('did-finish-load', () => {
-      setTimeout(() => {
-        if (!win.isDestroyed() && !win.isVisible()) win.showInactive();
-      }, 400);
+      setTimeout(showInitially, 400);
     });
     // [#55 兜底交互] 上面的翻转链路只有「Electron forward 鼠标钩子 → 渲染端命中判定」一个入口，
     // 该钩子在 Windows 上可能静默失效（回调超时被系统摘掉 / 被别的软件钩子干扰）→ 光标悬浮无反应、
@@ -577,35 +591,19 @@ function createPetWindows() {
 // 素材（webm/字体/光标）：宿主只回文件绝对路径，本进程自行读盘应答（二进制不过管道）。
 // 协议行统一前缀 BRIDGE_PREFIX，宿主侧按前缀区分协议与日志（console 输出也走 stdout）。
 
-let bridgeSeq = 0;
-/** id -> {resolve, reject}：一个请求对应宿主的一次回调应答 */
-const bridgePending = new Map();
 let bridgeCallbackUrl = '';
+const bridge = createBridgeClient(request => {
+  process.stdout.write(BRIDGE_PREFIX + JSON.stringify({ ...request, cb: bridgeCallbackUrl }) + '\n');
+});
+const bridgeRequest = bridge.request;
 
-/** 渲染端请求 → 宿主（请求行带回调 URL）；返回宿主应答（{status, contentType?, body?, file?}），超时抛错 */
-function bridgeRequest(method, url, body) {
-  return new Promise((resolve, reject) => {
-    const id = ++bridgeSeq;
-    // 宿主若长期不应答（进程退出/宿主动作挂起）不无限挂起：45s 兜底（LLM 生成最长 30-60s）
-    const timer = setTimeout(() => {
-      const p = bridgePending.get(id);
-      if (!p) return;
-      bridgePending.delete(id);
-      p.reject(new Error('bridge request timeout'));
-    }, 45000);
-    timer.unref?.();
-    bridgePending.set(id, { resolve, reject, timer });
-    process.stdout.write(BRIDGE_PREFIX + JSON.stringify({ id, method, url, body, cb: bridgeCallbackUrl }) + '\n');
+// 仅宿主启动的助手有 IPC。回调已到达或已超时时，迟到的失败通知无效。
+if (process.connected && !DPI_PROBE) {
+  process.on('message', (message) => {
+    if (message?.type === 'quit') app.quit();
+    if (message?.type === 'bridge-failed') bridge.failed(message.id);
   });
-}
-
-/** 把宿主回调应答（{id, status, ...}）派发给对应请求 */
-function bridgeResolve(resp) {
-  const p = resp && bridgePending.get(resp.id);
-  if (!p) return;
-  bridgePending.delete(resp.id);
-  if (p.timer) clearTimeout(p.timer);
-  p.resolve(resp);
+  process.once('disconnect', exitForDeadHost);
 }
 
 /** 本地回调服务器：宿主把应答 POST 到这里（127.0.0.1 随机端口，绕开 stdin/DSH 闸门） */
@@ -621,7 +619,7 @@ function startBridgeCallback() {
     req.on('data', (c) => (raw += c));
     req.on('end', () => {
       try {
-        bridgeResolve(JSON.parse(raw));
+        bridge.respond(JSON.parse(raw));
         res.writeHead(200, { 'content-type': 'text/plain' });
         res.end('ok');
       } catch {
@@ -640,17 +638,13 @@ function startBridgeCallback() {
   server.listen(0, '127.0.0.1', () => {
     const addr = server.address();
     bridgeCallbackUrl = 'http://127.0.0.1:' + (addr && typeof addr === 'object' ? addr.port : 0) + '/respond';
-    console.error('[dsh-pet-desktop-helper] bridge callback: ' + bridgeCallbackUrl);
   });
   return server;
 }
 
 // ---------- 系统托盘：桌面端显示开关 ----------
-// 为什么托盘放在本进程：它是桌面模式唯一「不进浏览器」的入口。某只宠物的 display 被改成
-// web/none 之后，它在桌面上就没有窗口了，**它自己的右键菜单也跟着消失**；托盘是此时唯一还能
-// 把它切回桌面的地方（宿主的设置页要开浏览器）。所以本进程在「一只桌面宠物都没有」时也必须
-// 活着——宿主侧的判据是 desktopModeEverActive（见 src/host/index.ts）。
-// 数据不新增任何通道：读配置与写回都走渲染端在用的同一条 bridge（手动 start-desktop 流退回 HTTP）。
+// 仍有桌面宠物时，托盘能把其他宠物切回桌面。最后一只也切走时，宿主会停止助手和托盘。
+// 读配置与写回都走渲染端在用的同一条 bridge（手动 start-desktop 流退回 HTTP）。
 // 菜单是静态的，但每次切换 display 都会让宿主重启本进程（syncDesktop），新进程按新配置重建菜单，
 // 所以这里不需要任何「重建菜单刷新勾选」的逻辑。
 
@@ -699,7 +693,6 @@ const displayChoices = (lang) => {
   return DISPLAY_CHOICE_VALUES.map((value, index) => ({ value, label: table.labels[index] }));
 };
 
-let tray = null;
 /** 上一次建菜单用的语言与宠物快照：语言变了要原地重建，不必等下一次 syncTray。 */
 let trayLang = null;
 let trayPets = [];
@@ -1278,21 +1271,20 @@ app.whenReady().then(() => {
   }
 });
 
-// 退出时销毁托盘图标：不销毁会在 Windows 通知区留下「幽灵图标」（鼠标划过才消失）。
-// 注意宿主改 display 时是 SIGTERM/SIGKILL 硬杀（helper-process.ts），Windows 上那是
-// TerminateProcess、拦不到，所以这条只覆盖优雅退出（窗口全关、宿主存活探测判定退出等）。
-app.on('before-quit', () => {
+// 正常退出和宿主断联共用清理。断联时不能再向已经关闭的日志管道写入。
+function destroyTray() {
   if (!tray) return;
   try {
     tray.destroy();
   } catch (e) {
-    console.error('[dsh-pet-desktop-helper] tray destroy failed:', String(e && e.message ? e.message : e));
+    if (!hostGone) console.error('[dsh-pet-desktop-helper] tray destroy failed');
   }
   tray = null;
-});
+}
+app.on('before-quit', destroyTray);
 
 app.on('window-all-closed', () => {
-  // 托盘常驻：桌面上没有宠物也要留着（否则「全关掉」就再也切不回来，见 index.ts 的 desktopModeEverActive）
+  // 关窗时保留可用的托盘。配置切换时由宿主显式请求退出。
   if (tray) return;
   app.quit();
 });

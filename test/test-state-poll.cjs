@@ -7,7 +7,7 @@ const deadline = require('./_deadline.cjs');
 const client = read('lib/client.js');
 const constants = read('runtime/electron-helper/constants.js');
 const events = read('runtime/electron-helper/events.js');
-const main = read('runtime/electron-helper/main.js');
+const { createBridgeClient } = require('../runtime/electron-helper/bridge-request.js');
 
 const results = [];
 function check(name, cond, extra) {
@@ -27,8 +27,37 @@ check('桌面单拍硬预算 = 挂起 + 5 秒', /const STATE_POLL_HARD_MS = STAT
 check('桌面取状态用 Promise.race 限时', /Promise\.race\(\[\s*\n\s*S\.fetchState\(\s*\n\s*STATE_URL,/.test(events));
 check('硬预算真的进了 race 的第二路', /const hard = new Promise\(\(resolve\) => \{ guard = setTimeout\(\(\) => resolve\(null\), STATE_POLL_HARD_MS\); \}\);/.test(events) && /\n\s*hard,\n/.test(events));
 check('race 结算后清掉兜底定时器', /finally \{[\s\S]{0,200}if \(guard\) clearTimeout\(guard\);/.test(events));
-check('bridge 应答会清掉 45 秒兜底定时器', /if \(p\.timer\) clearTimeout\(p\.timer\);/.test(main) &&
-	/bridgePending\.set\(id, \{ resolve, reject, timer \}\);/.test(main));
+
+async function checkBridge() {
+	const timers = new Set();
+	const clock = {
+		setTimeout(fn, ms) {
+			const timer = { fn, ms };
+			timers.add(timer);
+			return timer;
+		},
+		clearTimeout(timer) { timers.delete(timer); },
+	};
+	const sent = [];
+	const bridge = createBridgeClient(req => sent.push(req), clock);
+	const first = bridge.request('GET', '/state');
+	const second = bridge.request('POST', '/config', '{}').catch(e => e.message);
+	const [a, b] = sent;
+	const [timer] = timers;
+	check('每次请求各有 45 秒兜底', timers.size === 2 && [...timers].every(t => t.ms === 45000));
+	bridge.failed(b.id);
+	bridge.respond({ id: b.id, status: 200 });
+	check('只清失败请求，迟到的回包无效', (await second) === 'bridge response delivery failed' &&
+		timers.size === 1 && timers.has(timer));
+	bridge.respond({ id: a.id, status: 200 });
+	bridge.failed(a.id);
+	check('正常应答清掉定时器，迟到的失败通知无效', (await first).status === 200 && !timers.size);
+	const lost = bridge.request('GET', '/state').catch(e => e.message);
+	[...timers][0].fn();
+	check('两种通知都丢失时仍能超时收尾', (await lost) === 'bridge request timeout' && !timers.size);
+	const broken = createBridgeClient(() => { throw new Error('broken'); }, clock);
+	check('同步写失败不遗留定时器', await broken.request('GET', '/state').catch(e => e.message) === 'broken' && !timers.size);
+}
 
 // 3. 网页 fetchState 的硬超时：切出来当场跑
 const start = client.indexOf('function normLeaf(');
@@ -59,6 +88,7 @@ function makeFetchState(fetchImpl) {
 
 (async function run() {
 	deadline.arm(20000, 'state-poll 用例（有 Promise 没结算）');
+	await checkBridge();
 	const hangFetch = (url, init) => new Promise((resolve, reject) => {
 		/* 只认自己收到的 init.signal：代码里漏传 signal 时必须真的挂死，而不是被假 abort 顺手 reject */
 		if (init && init.signal) {

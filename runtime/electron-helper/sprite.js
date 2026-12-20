@@ -145,6 +145,7 @@ class PetSprite {
     // 配图**地址**（POST /broadcast 的 url 参数；与 whisperImage 二选一，见 showWhisper）。
     // 两种形态由字段名区分，不靠嗅探——地址形态直接用、名称形态才按素材根拼路径。
     this.whisperUrl = '';
+    this.stickerPreview = null;
     // 工作状态联动（DSH 会话状态）：容器 1s 轮询 /state 递增 workTick → 本宠物按档位播动画+气泡。
     // 气泡单槽优先级 终态任务 > whisper > balance > 非终态任务（见 renderBubble）；
     // workStatusEnabled 未启用时完全免疫（与浏览器一致）
@@ -2056,12 +2057,10 @@ class PetSprite {
       workTerminal && workOn ? 'work' : whisperOn ? 'whisper' : balanceOn ? 'balance' : workOn ? 'work' : 'none';
     // 配图两种形态二选一（host 判定层保证）：url 直接用那个完整地址，image 按素材根拼表情包路径。
     // 样式/class 两份共用（都在 shared 的 MEME_BUBBLE_CSS），只是 src 的来源不同。
-    const whisperImg =
-      slot === 'whisper'
-        ? this.whisperUrl
-          ? S.createMemeImageFromUrl(this.whisperUrl)
-          : S.createMemeImage(this.whisperImage, BASE, this.assetRoot)
-        : null;
+    const whisperImg = slot !== 'whisper' ? null : this.stickerPreview || (
+      this.whisperUrl ? S.createMemeImageFromUrl(this.whisperUrl)
+        : S.createMemeImage(this.whisperImage, BASE, this.assetRoot)
+    );
     this.bubble.classList.toggle(
       'is-whisper',
       // 余额「文字说明」（不可用状态）同样套用紧凑变体：字号更小、宽度下限更窄，多行说明更紧凑

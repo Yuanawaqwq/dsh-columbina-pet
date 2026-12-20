@@ -146,7 +146,7 @@ export function readBalance(leaf: StateLeaf): { state: BalanceState; manual: boo
  * 本身就是那个判别位，靠 `startsWith('http')` 嗅探会在名字恰好长得像 URL 时出错。
  */
 export type SayCue =
-  { kind: 'say'; text: string; image?: string; url?: string; duration?: number; anim?: boolean } | { kind: 'clear' };
+  { kind: 'say'; text: string; source?: 'ai-whisper'; image?: string; url?: string; duration?: number; anim?: boolean } | { kind: 'clear' };
 
 /**
  * 类型收窄：宠物说话叶子 → SayCue（形状非法 / 空文本 → null，消费端跳过这一拍）。
@@ -158,6 +158,7 @@ export function readSay(leaf: StateLeaf): SayCue | null {
   if (!leaf.data || typeof leaf.data !== 'object') return null;
   const d = leaf.data as {
     text?: unknown;
+    source?: unknown;
     image?: unknown;
     url?: unknown;
     duration?: unknown;
@@ -170,6 +171,7 @@ export function readSay(leaf: StateLeaf): SayCue | null {
   return {
     kind: 'say',
     text: d.text,
+    source: d.source === 'ai-whisper' ? d.source : undefined,
     image: typeof d.image === 'string' ? d.image : undefined,
     // 第三方给的配图地址（完整 URL，scheme 已由宿主卡在 http/https）。与 image 并列、互斥，
     // 消费端"有 url 就用 url，否则拼表情包路径"——判别位在字段名上，见 SayCue 的说明。

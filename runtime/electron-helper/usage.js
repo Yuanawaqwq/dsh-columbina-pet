@@ -102,7 +102,7 @@ function openColumbinaUsage({ base, language, onOpen }) {
 	const sourceNames = {
 		session: t("DSH 会话", "DSH sessions", "DSH 会話"),
 		chat: t("桌宠对话", "Pet chat", "マスコット会話"),
-		whisper: t("碎碎念", "Whispers", "つぶやき")
+		whisper: t("AI 碎碎念", "AI whispers", "AI のつぶやき")
 	};
 	const statusNames = { ok: t("完成", "Completed", "完了"), failed: t("失败", "Failed", "失敗"), aborted: t("中断", "Interrupted", "中断") };
 	const fields = {
@@ -630,7 +630,7 @@ function openColumbinaUsage({ base, language, onOpen }) {
 		renderRhythm();
 		if (!data.total.calls) {
 			main.append(box("empty", el("h3", "", t("这段时间还没有记录", "No calls in this period", "この期間の記録はありません")),
-				el("p", "", t("对话或碎碎念后，点右上角刷新。", "Refresh after a chat or whisper.", "会話やつぶやきの後に更新してください。"))));
+				el("p", "", t("对话或 AI 碎碎念后，点右上角刷新。", "Refresh after a chat or AI whisper.", "会話や AI のつぶやきの後に更新してください。"))));
 			return;
 		}
 		function group(name, rows, key) {
@@ -790,7 +790,7 @@ function openColumbinaUsage({ base, language, onOpen }) {
 	function renderSettings() {
 		const label = data.enabled ? t("暂停记录", "Pause", "一時停止") : data.since ? t("继续记录", "Resume", "再開") : t("开启本地统计", "Start recording", "記録を開始");
 		const config = box("block", el("h3", "meta", data.profile + " · " + t("本地账本", "Local ledger", "ローカル履歴")),
-			el("p", "", t("记录当前配置下的 DSH 会话、桌宠对话和碎碎念。实时账本从开启时算起，历史统计可在总览中单独选择。", "Count DSH sessions, pet chat and whispers in this profile from now on. History is optional in Overview.", "この設定の会話、マスコット会話、つぶやきを開始時点から記録します。過去分は概要で別途集計できます。")),
+			el("p", "", t("记录当前配置下的 DSH 会话、桌宠对话和 AI 碎碎念。实时账本从开启时算起，历史统计可在总览中单独选择。", "Count DSH sessions, pet chat and AI whispers in this profile from now on. History is optional in Overview.", "この設定の会話、マスコット会話、AI のつぶやきを開始時点から記録します。過去分は概要で別途集計できます。")),
 			el("p", "", t("最多保留最近 5,000 笔调用的时间、来源、模型、结果、数值、轮号、会话摘要标识与去重标识。不保存聊天内容或密钥。", "Keep up to 5,000 calls with time, source, model, outcome, counts, turn, hashed session ID and a deduplication ID. No messages or API keys.", "直近 5,000 件の日時、提供元、モデル、結果、数値、ターン、ハッシュ化した会話 ID、重複防止用 ID のみを保存します。会話やキーは保存しません。")),
 			box("row actions", button(label, () => load({ type: "recording", enabled: !data.enabled }), "primary")));
 		main.append(config);

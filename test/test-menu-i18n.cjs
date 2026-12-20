@@ -304,11 +304,13 @@ ok(jaRaw.length === 0, '日文菜单树没有未翻译的中文键', jaRaw.slice
 
 ok(en.length > 60 && ja.length > 60, '两棵菜单树都拿到了足够多的节点', 'en=' + en.length + ' ja=' + ja.length);
 
-const enVoice = en.filter(function (n) { return n.text === 'Voice lines' || n.text === 'Whisper settings'; });
-ok(enVoice.length >= 2, '英文菜单里有 Voice lines / Whisper settings', String(enVoice.length));
-
-const jaVoice = ja.filter(function (n) { return n.text === 'オリジナルボイス' || n.text === 'つぶやき設定'; });
-ok(jaVoice.length >= 2, '日文菜单里有 オリジナルボイス / つぶやき設定', String(jaVoice.length));
+for (const [nodes, labels] of [
+  [collect(buildOnce('zh')), ['原声台词', '原声碎碎念']],
+  [en, ['Voice lines', 'Recorded whispers']],
+  [ja, ['オリジナルボイス', '録音ボイスのつぶやき']],
+]) {
+  for (const label of labels) ok(nodes.some(n => n.text === label), '菜单独立显示 ' + label);
+}
 
 require('./_done.cjs')(pass, fail);
 console.log('\n' + pass + ' passed, ' + fail + ' failed');

@@ -11,12 +11,14 @@ DSH 加载 [入口](../index.js) 后调用 `apply(ctx)`。入口负责创建本�
 | 余额查询和服务商注册 | [balance](balance.js) | `node test/run.mjs balance` |
 | 动作、播放回执和工作状态 | [actions](actions.js)、[presence](presence.js)、[state](state.js) | `node test/run.mjs anim-dwell`、`node test/run.mjs state-poll` |
 | 菜单扩展和宠物控制权 | [menu](menu.js)、[lock](lock.js) | 在隔离宿主核对注册、释放与再次启用 |
-| 对话、碎碎念、时间和表情 | [conversation](conversation.js)、[calendar](calendar.js)、[memes](memes.js) | 用本地替身检验宿主调用。字幕回归用 `node test/run.mjs whisper` |
-| 桌面进程、路径和日志 | [desktop](desktop.js)、[storage](storage.js)、[diagnostics](diagnostics.js) | `node test/run.mjs diag-helpers`，再启动隔离桌面 |
+| 对话、碎碎念、时间和表情 | [conversation](conversation.js)、[AI 定时生成](whisper-poll.js)、[calendar](calendar.js)、[memes](memes.js) | 用本地替身检验宿主调用。开启 AI 后，网页和桌面按窗口上报可见宠物，每 15 秒续期，45 秒未续期即失效。过期或清理桌面时另存最近 256 个窗口的末次序号，拒绝迟到的旧上报。定时生成和字幕回归用 `node test/run.mjs whisper` |
+| 桌面进程、路径和日志 | [desktop](desktop.js)、[助手主进程](../../runtime/electron-helper/main.js)、[storage](storage.js)、[diagnostics](diagnostics.js) | `node test/run.mjs helper`，再在隔离桌面切换显示方式、保存配置并测试回调断联 |
 | HTTP 响应、编码和媒体分段 | [http](http.js)、[两端 Range](../shared/range.cjs) | 分别跑 `range`、`body-encoding`、`cors-guard` |
 | 启动快照和磁盘变化 | [build-info](build-info.js) | `node test/run.mjs healthz-fields` |
 
 ## 模块边界
+
+- 桌面助手通过 stdout 请求、本机 HTTP 回调接收应答。IPC 只传退出或带请求编号的失败通知。回调投递限时 5 秒，业务等待仍为 45 秒。投递失败只记录类别或 HTTP 状态，不重发操作。切换显示方式时先让助手销毁托盘，等进程退出再重启。3 秒未退出则强制结束，最多再等 1 秒。
 
 - 宿主保存权威状态。每次激活单独创建带注册表、定时器或存储身份的服务。仅把需要的能力传给路由，例如配置保存完成后通知桌面刷新。
 - 偏好读写在同一把文件锁内处理。直接调用处理器的单元测试使用内存文件系统，跨进程用例会另起进程争用真实的临时目录。

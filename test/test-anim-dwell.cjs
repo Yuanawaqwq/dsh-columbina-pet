@@ -63,7 +63,7 @@ function browser({ window, a, b, animations, next, reportPlayback, ms }) {
     registerPose: () => noop, registerProgress: () => noop, stopThrow: noop, stopMove: noop, stopDragFollow: noop, stopSquash: noop,
   };
   const body = [
-    between(web, 'const switchTo = (next, nextOnce, cuePlaybackId)', '\n\t\tuseEffect('),
+    between(web, 'const animationUrl = next =>', '\n\t\tuseEffect('),
     between(web, 'const stopDwell =', 'const moveRef ='),
     'const dispose = (() => {', between(web, 'const unregisterPose = registerPose(', '\n\t\t}, []);'), '})();',
     'function setMs(value) { const leaf$1 = { action: "web-anim-interval", value };',

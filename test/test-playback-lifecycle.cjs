@@ -350,7 +350,7 @@ const playClip = new Function(
 		'Audio', 'OFFICIAL_BASE', 'effectiveVolume', 'setTimeout', 'clearTimeout', 'console',
 		'lineFileOf', 'lineDurOf', 'subtitleOf', 'lineSegsOf', 'lockLine', 'stopAudio', 'enqueue',
 		'showBubble', 'ownBubbleTake', 'holdBubbleTail', 'endOwnBubble', 'normChars',
-		'voiceLang', 'subLang', 'setInterval', 'clearInterval', 'Date', 'playLineClips', 'pinBubbleForTail',
+		'voiceLang', 'subLang', 'setInterval', 'clearInterval', 'Date', 'playLineClips', 'pinBubbleForTail', 'recordPlayback',
 		'var speaking = false; var playToken = 0; var current = null;\n' +
 		'var officialUnavailable = false; var failedOfficialFiles = Object.create(null); var failedOfficialAt = Object.create(null); var OFFICIAL_RETRY_COOLDOWN_MS = 30000; var lastText = ""; var lastAt = 0;\n' +
 		watchdogSrc + '\n' +
@@ -368,7 +368,7 @@ const playClip = new Function(
 		(t) => String(t || '').replace(/\s/g, '').length,
 		'zh', 'zh', fakeSetInterval, fakeClearInterval, FakeDate,
 		line => { fileState.fallbacks.push(line.id); return Promise.resolve(); },
-		take => fileState.pins.push(take)
+		take => fileState.pins.push(take), (event, source) => { fileState.trace = [event, source]; }
 	);
 
 	// 原声正常路径：开口才显示字幕，自然结束留尾巴
@@ -380,6 +380,7 @@ const playClip = new Function(
 	fb.fire('timeupdate');
 	check('原声开口前不弹字幕', fileState.bubbles === 0);
 	fb.fire('playing');
+	check('原声 playing 留下来源', fileState.trace?.join() === 'playing,line');
 	check('真正开口弹出首段', fileState.bubbles === 1);
 	fb.ended = true;
 	fb.fire('ended');
@@ -458,8 +459,9 @@ const playClip = new Function(
 	// 5.9 切片同段第二片：段头过后才失效，第二片开口时也要停下
 	{
 		const got = { clips: [], bubbles: 0, tails: 0, closes: 0, last: null };
-		const byId = new Map([['s1', { duration: 1 }], ['s2', { duration: 1 }]]);
-		const mkPlayLine = new Function('byId', 'playClip', 'lineFileOf', 'lineTextOf', 'lockLine', 'enqueue', 'stopAudio', 'recent', 'RECENT_MAX', 'showBubble', 'ownBubbleTake', 'holdBubbleTail', 'endOwnBubble', 'lineSegsOf', 'trText',
+		const byId = new Map([['s1', { id: 's1', duration: 1 }], ['s2', { id: 's2', duration: 1 }]]);
+		const history = [];
+		const mkPlayLine = new Function('byId', 'playClip', 'lineFileOf', 'lineTextOf', 'lockLine', 'enqueue', 'stopAudio', 'recent', 'RECENT_MAX', 'showBubble', 'ownBubbleTake', 'holdBubbleTail', 'endOwnBubble', 'lineSegsOf', 'trText', 'recordPlayback',
 			'var voiceLang = "zh", subLang = "zh", lastText = "", lastAt = 0; var speaking = false, playToken = 0, current = null; var officialUnavailable = false; var failedOfficialFiles = Object.create(null); var failedOfficialAt = Object.create(null); var OFFICIAL_RETRY_COOLDOWN_MS = 30000; function playFileLine() { return null; }\n' +
 			src.slice(
 				src.indexOf('  function playLine('),
@@ -497,7 +499,7 @@ const playClip = new Function(
 			7,
 			() => { got.tails += 1; },
 			() => { got.closes += 1; },
-			(line, lang) => line.s[lang], text => text
+			(line, lang) => line.s[lang], text => text, (...args) => history.push(args.join('/'))
 		);
 		let wantSeg = true;
 		const line = { ids: ['s1', 's2'], s: { zh: [[['s1', 's2'], 'ab']] }, d: { zh: 1 } };
@@ -511,6 +513,7 @@ const playClip = new Function(
 		wantSeg = false;
 		got.clips[1].start();
 		check('5.9 第二片开口时失效会停下实例', got.clips[1].paused === true, `paused=${got.clips[1].paused}`);
+		check('回退音频只记录通过展示号校验的片段', history.join() === 'playing/line/s1');
 		await new Promise((r) => setTimeout(r, 0));
 
 		const officialOnly = { index: 0, ids: [], s: { zh: [[[], 'ab']] }, d: { zh: 1 } };

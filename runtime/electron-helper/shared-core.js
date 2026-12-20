@@ -1833,6 +1833,61 @@ function toWorkStatus(raw) {
 }
 
 //#endregion
+//#region pet/sticker-preview
+// 表情包时刻用本次动作的首帧。只预览，不启动第二个播放器循环。
+function createStickerPreview(src, label) {
+	injectMemeBubbleCss();
+	const preview = document.createElement("video");
+	preview.className = MEME_IMG_CLASS;
+	preview.style.aspectRatio = "1";
+	preview.muted = true;
+	preview.playsInline = true;
+	preview.preload = "auto";
+	preview.setAttribute("aria-label", label);
+	preview.onerror = () => preview.remove();
+	preview.src = src;
+	return preview;
+}
+//#endregion
+//#region pet/whisper-view
+// 每个网页/桌面窗口独立登记。失焦不等于不可见，隐藏后立即撤回，异常断开由宿主过期。
+function watchWhisperView(url, ids, nativeWindow) {
+	if (!ids.length) return;
+	const page = globalThis.crypto?.randomUUID?.() ?? Date.now() + "-" + Math.random();
+	let seq = 0;
+	let timer;
+	let paused = false;
+	function report(visible) {
+		const body = JSON.stringify({ page, seq: ++seq, ids: visible ? ids : [] });
+		fetch(url, {
+			method: "POST", headers: { "content-type": "application/json" }, body,
+			keepalive: !visible, signal: AbortSignal.timeout(8000)
+		}).catch(() => {});
+	}
+	function visible() {
+		return !paused && !document.hidden && !nativeWindow?.hidden;
+	}
+	function update() {
+		clearInterval(timer);
+		const active = visible();
+		report(active);
+		if (active) timer = setInterval(() => report(visible()), 15000);
+	}
+	function pause() { paused = true; update(); }
+	function resume() { paused = false; update(); }
+	const listeners = [
+		[document, "visibilitychange", update], [document, "freeze", pause], [document, "resume", resume],
+		[window, "pagehide", pause], [window, "pageshow", resume]
+	];
+	if (nativeWindow) listeners.push([nativeWindow, "visibilitychange", update]);
+	for (const [target, name, fn] of listeners) target.addEventListener(name, fn);
+	update();
+	return () => {
+		for (const [target, name, fn] of listeners) target.removeEventListener(name, fn);
+		pause();
+	};
+}
+//#endregion
 //#region src/shared/state.ts
 /** 叶子规范化：形状不对（非对象 / counter 非数字）→ null（丢弃，不让脏数据进渲染层） */
 function normLeaf(value) {
@@ -1916,6 +1971,7 @@ function readSay(leaf$1) {
 	return {
 		kind: "say",
 		text: d.text,
+		source: d.source === "ai-whisper" ? d.source : void 0,
 		image: typeof d.image === "string" ? d.image : void 0,
 		url: typeof d.url === "string" ? d.url : void 0,
 		duration: typeof d.duration === "number" && Number.isFinite(d.duration) && d.duration >= 0 ? d.duration : void 0,
@@ -2117,12 +2173,14 @@ exports.clampPointInRect = clampPointInRect
 exports.clampPointToRegion = clampPointToRegion
 exports.clickScore = clickScore
 exports.collidePet = collidePet
+exports.createStickerPreview = createStickerPreview
 exports.createMemeImage = createMemeImage
 exports.createMemeImageFromUrl = createMemeImageFromUrl
 exports.decideBalanceNotice = decideBalanceNotice
 exports.displayMenuBranch = displayMenuBranch
 exports.distToRectSq = distToRectSq
 exports.estimateReleaseVelocity = estimateReleaseVelocity
+exports.watchWhisperView = watchWhisperView
 exports.fetchState = fetchState
 exports.flattenConfigPets = flattenConfigPets
 exports.flattenCounters = flattenCounters
