@@ -84,6 +84,8 @@ class PetSprite {
     // 为什么要单独一个字段：this.anim 只是动画名，右键菜单点播与第三方 /anim 可以播同名动画，
     // 光看名字分不出"这一段该不该上报回执"。
     this.playback = null;
+    // 只有随机待机链拥有暂停权。素材名相同的显式点播仍须播完并回执。
+    this.idleVideo = null;
     // 朝向走 accessor（见下方 get/set facing）：赋值即标记实况脏，交给节流上报。
     // 构造函数里**直接写 `_facing`**，避免在其它字段就绪前就触发一次上报。
     this._facing = 'left';
@@ -518,7 +520,7 @@ class PetSprite {
   }
 
   // 双缓冲切换（与浏览器同一套：前台 opacity 切换 + 降级视频清 handler 并停播，防残留 ended 雪崩）
-  switchTo(next, nextOnce, playbackId, url) {
+  switchTo(next, nextOnce, playbackId, url, idle = false) {
     if (!next) return;
     const pending = this.pending;
     if (pending && pending.anim === next && pending.once === nextOnce) {
@@ -530,6 +532,7 @@ class PetSprite {
       }
       // 目标还在加载。同一动作沿用这次加载，回执归最后一次点播。
       if (playbackId) pending.playbackId = playbackId;
+      if (!idle) pending.idle = false;
       return;
     }
     const el = this.front === 0 ? this.videoB : this.videoA;
@@ -537,7 +540,7 @@ class PetSprite {
     pending?.clear();
     if (pending?.playbackId) this.reportPlayback(pending.playbackId, 'cancelled', 'superseded');
     this.stopDwell();
-    const job = { anim: next, once: nextOnce, playbackId, gen: ++this.gen, frontEnded: pending?.frontEnded };
+    const job = { anim: next, once: nextOnce, playbackId, idle, gen: ++this.gen, frontEnded: pending?.frontEnded };
     this.pending = job;
     // 素材地址两条路（POST /anim 的 url 参数）：url 形态直接用第三方给的**完整地址**——宿主已把
     // scheme 卡在 http/https，这里**不经 bridge、也不拼 BASE**（地址本身就与本页 origin 无关）；
@@ -591,6 +594,7 @@ class PetSprite {
       this.front = this.front === 0 ? 1 : 0;
       this.pending = null;
       this.playback = playbackId || null;
+      this.idleVideo = job.idle && !playbackId && !this.pendingMove ? el : null;
       el.style.transform = this.facing === 'right' ? 'scaleX(-1)' : '';
       el.play()
         .then(() => {
@@ -618,10 +622,14 @@ class PetSprite {
     if (el.readyState >= 2) onReady();
   }
 
-  playOnce(name, playbackId, url) {
+  playOnce(name, playbackId, url, idle = false) {
     this.anim = name;
     this.once = true;
-    this.switchTo(name, true, playbackId, url);
+    this.switchTo(name, true, playbackId, url, idle);
+  }
+
+  playIdleOnce(name) {
+    this.playOnce(name, undefined, undefined, true);
   }
 
   // 到点只解除循环，真正播完才由 handleEnded 发回执、换下一段。
@@ -691,7 +699,7 @@ class PetSprite {
     // 解冻：回到"该播什么就播什么"——非终态工作状态回档位循环，否则回 idle 一次，
     // 播完由 handleEnded 接回随机链（与浏览器同一语义）。
     if (this.resumeWorkStatusAnim()) return;
-    if (this.animations.idle.length) this.playOnce(S.pick(this.animations.idle, this.anim));
+    if (this.animations.idle.length) this.playIdleOnce(S.pick(this.animations.idle, this.anim));
   }
 
   /**
@@ -743,14 +751,14 @@ class PetSprite {
         next = moved;
       } else {
         // 已有一场移动进行中（占用）：与浏览器一致，重播当前动画，不另设（绝不重复加载不存在的动作）
-        this.playOnce(this.anim);
+        this.playIdleOnce(this.anim);
         return;
       }
     } else {
       const act = S.pickCategoryAction(animations.categories, animations.idle, this.facing, this.anim);
       next = act.name;
     }
-    this.playOnce(next);
+    this.playIdleOnce(next);
   }
 
   handleEnded() {
@@ -806,7 +814,7 @@ class PetSprite {
       // 非 workStatus 事件动画（余额/碎碎念）播完：workStatus 仍非终态 → 立即恢复档位循环动画，
       // 不进随机链（长事件期间状态不变，随机链会一直播到状态切换才被拉回）
       if (this.resumeWorkStatusAnim()) return;
-      if (animations.idle.length) this.playOnce(S.pick(animations.idle, this.anim));
+      if (animations.idle.length) this.playIdleOnce(S.pick(animations.idle, this.anim));
       return;
     }
     if (animations.turn.includes(this.anim)) {
@@ -816,7 +824,7 @@ class PetSprite {
     if (animations.drag.includes(this.anim) || animations.clicks.includes(this.anim)) {
       // 互动动画播完：workStatus 非终态时恢复状态循环，否则回 idle（与浏览器同一语义）
       if (this.resumeWorkStatusAnim()) return;
-      if (animations.idle.length) this.playOnce(S.pick(animations.idle, this.anim));
+      if (animations.idle.length) this.playIdleOnce(S.pick(animations.idle, this.anim));
       return;
     }
     this.playIdle();
@@ -1428,7 +1436,7 @@ class PetSprite {
       // 修复：旧实现 switchTo(idle,false)（loop=true，ended 永不触发）→ 随机链永远回不来，
       // 永远卡在同一段待机动画；改为 playOnce（once=true）播一遍 → ended → handleEnded → playIdle 随机链
       if (!this.resumeWorkStatusAnim()) {
-        if (this.animations.idle.length) this.playOnce(S.pick(this.animations.idle, this.anim));
+        if (this.animations.idle.length) this.playIdleOnce(S.pick(this.animations.idle, this.anim));
       }
       // 释放位置 = 弹簧跟随后的实际包围盒左上角（this.pos 实时；不是指针目标——
       // 跟手滞后时落点跟随宠物实际位置，与浏览器 boxPx 同语义）

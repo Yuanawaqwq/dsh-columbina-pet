@@ -11,7 +11,7 @@ Four sprite sets · 77 official voice lines in three languages · Weather report
 <p><a href="README.md">中文</a> | <strong>English</strong> | <a href="README.ja.md">日本語</a></p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-a98cc9.svg)](LICENSE)
-![DSH](https://img.shields.io/badge/DSH-0.2.x%20%7C%200.3.0--rc.4-a98cc9.svg)
+![DSH](https://img.shields.io/badge/DSH-0.2.x%20%7C%200.3.0--rc.5-a98cc9.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-a98cc9.svg)
 
 <br />
@@ -55,6 +55,13 @@ Let me put the expectations up front:
 ## Release notes
 
 > Version-by-version details live in [CHANGELOG.md](./CHANGELOG.md); downloadable packages are on [Releases](https://github.com/Yuanawaqwq/dsh-columbina-pet/releases). Recent releases get a section here explaining **what changed and whether you need to touch your settings**.
+
+### 1.3.2
+
+Adds support for DeepSeek Harness **0.3.0-rc.5**. Quit and reopen DSH after updating, then refresh any open web pages. Your settings and voice library carry over.
+
+- Moving the desktop volume slider now unmutes audio. Toggling scheduled playback, mute or Do Not Disturb preserves focus and scroll position. The browser stores web volume and mute settings. DSH stores scheduled playback preferences.
+- Fixed a 503 error when adding a usage record after trailing blank lines. Reduced polling while hidden, repeated parsing of long ledgers and voice file scans at startup.
 
 ### 1.3.1
 
@@ -245,7 +252,7 @@ Right-click the pet and choose **Usage center**. Drag either panel by its title 
 
 | Item | Requirement |
 | --- | --- |
-| DSH | Release candidates tested in isolation include 0.2.0-rc.1–rc.2, 0.2.1-rc.1–rc.5, 0.2.2-rc.1–rc.5, 0.3.0-rc.1–rc.4 |
+| DSH | Release candidates tested in isolation include 0.2.0-rc.1–rc.2, 0.2.1-rc.1–rc.5, 0.2.2-rc.1–rc.5, 0.3.0-rc.1–rc.5 |
 | Node.js | ≥ 22.12 |
 | OS | Windows / macOS / Linux |
 | Electron | 43.3.0 (downloaded automatically on first run, or manually `node scripts/ensure-electron.mjs`) |
@@ -358,7 +365,7 @@ Then add it to the profile's `package.json`:
 ```jsonc
 {
   "dependencies": {
-    "dsh-columbina-pet": "^1.2.2"
+    "dsh-columbina-pet": "^1.3.2"
   },
   "dsh": {
     "profile": {
@@ -373,12 +380,14 @@ Then add it to the profile's `package.json`:
 
 **Quit DSH completely and start it again** (closing the window or refreshing the page does not count as a restart).
 
-### Install from npm (1.3.1)
+### Install from npm (1.3.2)
 
 ```bash
 cd ~/.dsh/profiles/<你的 profile>
-npm install dsh-columbina-pet@1.3.1
+npm install dsh-columbina-pet@1.3.2
 ```
+
+> On DSH 0.3.0-rc.5, pnpm may flag peer dependencies supplied by the host and web runtime. Check the install exit code and plugin status after restarting. If the plugin fails to load, check the specific error.
 
 Once it is installed, add `dsh-columbina-pet` to the profile's `dsh.profile.bundles` the same way, then **quit DSH completely and open it again**.
 

@@ -11,7 +11,7 @@
 <p><a href="README.md">中文</a> | <a href="README.en.md">English</a> | <strong>日本語</strong></p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-a98cc9.svg)](LICENSE)
-![DSH](https://img.shields.io/badge/DSH-0.2.x%20%7C%200.3.0--rc.4-a98cc9.svg)
+![DSH](https://img.shields.io/badge/DSH-0.2.x%20%7C%200.3.0--rc.5-a98cc9.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-a98cc9.svg)
 
 <br />
@@ -55,6 +55,13 @@
 ## 更新のお知らせ
 
 > バージョンごとの詳細は [CHANGELOG.md](./CHANGELOG.md)、ダウンロードできるパッケージは [Releases](https://github.com/Yuanawaqwq/dsh-columbina-pet/releases) をご覧ください。最近のいくつかのバージョンはここに一段落を残し、**何を変えたか、設定を触る必要があるか**を説明します。
+
+### 1.3.2
+
+DeepSeek Harness **0.3.0-rc.5** に対応しました。更新後は DSH を完全に終了して起動し直し、開いているウェブページを再読み込みしてください。設定と音声ライブラリは引き継がれます。
+
+- デスクトップで音量スライダーを動かすとミュートが解除されます。定時再生やミュート、おやすみモードを切り替えてもフォーカスとスクロール位置を維持します。ウェブ版の音量とミュートはブラウザーに、定時再生の設定は DSH に保存されます。
+- 使用量の記録ファイルの末尾に空行があると、次の記録時に 503 エラーが発生する問題を修正しました。非表示時のポーリング、長い記録の再解析、起動時の音声ファイルの重複チェックを減らしました。
 
 ### 1.3.1
 
@@ -244,7 +251,7 @@ DSH のペット設定で対象のペットを選び、AI によるつぶやき�
 
 | 項目 | 要件 |
 | --- | --- |
-| DSH | 隔離環境でインストールを確認したバージョン　0.2.0-rc.1–rc.2、0.2.1-rc.1–rc.5、0.2.2-rc.1–rc.5、0.3.0-rc.1–rc.4 |
+| DSH | 隔離環境でインストールを確認したバージョン　0.2.0-rc.1–rc.2、0.2.1-rc.1–rc.5、0.2.2-rc.1–rc.5、0.3.0-rc.1–rc.5 |
 | Node.js | ≥ 22.12 |
 | OS | Windows / macOS / Linux |
 | Electron | 43.3.0（初回実行時に自動ダウンロード、または手動で `node scripts/ensure-electron.mjs`） |
@@ -357,7 +364,7 @@ npm install dsh-columbina-pet
 ```jsonc
 {
   "dependencies": {
-    "dsh-columbina-pet": "^1.2.2"
+    "dsh-columbina-pet": "^1.3.2"
   },
   "dsh": {
     "profile": {
@@ -372,12 +379,14 @@ npm install dsh-columbina-pet
 
 **DSH を完全に終了してから開き直します**（ウィンドウを閉じる、ページを再読み込みするだけでは再起動になりません）。
 
-### npm からインストール（1.3.1）
+### npm からインストール（1.3.2）
 
 ```bash
 cd ~/.dsh/profiles/<你的 profile>
-npm install dsh-columbina-pet@1.3.1
+npm install dsh-columbina-pet@1.3.2
 ```
+
+> DSH 0.3.0-rc.5 では、ホストやウェブ側が提供する依存関係について pnpm が警告を出すことがあります。インストールの終了コードと再起動後のプラグインの状態を確認し、読み込みに失敗した場合はエラーの内容を確認してください。
 
 インストール後、同じく `dsh-columbina-pet` を profile の `dsh.profile.bundles` に追加し、**DSH を完全に終了してから開き直します**。
 

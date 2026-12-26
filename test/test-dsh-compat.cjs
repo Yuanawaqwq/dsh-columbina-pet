@@ -5,7 +5,7 @@ const path = require('node:path');
 const root = path.join(__dirname, '..');
 const pkg = require('../package.json');
 const releases = pkg.dsh.compatibility.dshReleases;
-const series = [['0.2.0', 2], ['0.2.1', 5], ['0.2.2', 5], ['0.3.0', 4]];
+const series = [['0.2.0', 2], ['0.2.1', 5], ['0.2.2', 5], ['0.3.0', 5]];
 const tested = series.flatMap(([base, count]) =>
   Array.from({ length: count }, (_, i) => base + '-rc.' + (i + 1)));
 let pass = 0;
@@ -14,7 +14,7 @@ assert.equal(releases['0.1.7-rc.2'], 'incompatible');
 assert.deepEqual(Object.keys(releases).filter(v => releases[v] === 'compatible').sort(), tested);
 pass++;
 
-// semver 默认不把 0.2.1 和 0.2.2 的预发布版纳入 0.2.0 开头的区间。
+// 默认 semver 需要为各组 RC 分别写出范围。DSH 另启用 includePrerelease。
 const ranges = ['>=0.2.0-rc.1 <0.3.0', ...series.slice(1).map(([base, last]) =>
   '>=' + base + '-rc.1 <=' + base + '-rc.' + last)];
 const DSH = [
@@ -28,6 +28,11 @@ const DSH = [
   '@deepseek-ai/dsh-host-webserver',
   '@deepseek-ai/dsh-llm',
 ];
+
+const declared = Object.keys(pkg.peerDependencies).filter(name =>
+  name === '@deepseek-ai/dsh' || name.startsWith('@deepseek-ai/dsh-'));
+assert.deepEqual(declared.sort(), [...DSH].sort(), 'DSH peer 清单');
+pass++;
 
 for (const name of DSH) {
   assert.deepEqual(pkg.peerDependencies[name].split('||').map(s => s.trim()), ranges, name);

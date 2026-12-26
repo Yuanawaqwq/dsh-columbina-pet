@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { createUsageLedger } = require('../lib/host/usage-ledger.js');
+const { createUsageHistory } = require('../lib/host/usage-history.js');
 const { digest, normalizeTokens, sessionRow, usageRow, summarizeUsage } = require('../lib/host/usage.js');
 const deadline = require('./_deadline.cjs');
 
@@ -142,6 +143,74 @@ async function run(root) {
   assert(!('id' in first.rows[0]));
   pass++;
 
+  // 持锁读回的行可以复用。另一进程改写、丢失尾行或切换记录开关时，以磁盘为准。
+  const reader = open('shared'), writer = open('shared');
+  const ledgerPath = join(root, 'usage', digest('shared') + '.jsonl');
+  await api(writer, { type: 'recording', enabled: true });
+  await session(writer, event(1));
+  const view = () => get('range=all', reader);
+  assert.equal((await view()).total.calls, 1);
+  await session(writer, event(2));
+  assert.equal((await view()).total.calls, 2);
+  const contents = fs.readFileSync(ledgerPath, 'utf8');
+  const changed = contents.replaceAll('"model":"small"', '"model":"other"');
+  assert.notEqual(changed, contents);
+  const before = fs.statSync(ledgerPath);
+  fs.writeFileSync(ledgerPath, changed);
+  fs.utimesSync(ledgerPath, before.atime, before.mtime);
+  assert.deepEqual((await view()).rows.map(r => r.model), ['other', 'other']);
+  await api(writer, { type: 'recording', enabled: false });
+  await session(reader, event(3));
+  assert.equal((await view()).total.calls, 2);
+  await api(writer, { type: 'clear', confirm: true });
+  assert.equal((await view()).total.calls, 0);
+  pass++;
+
+  fs.writeFileSync(ledgerPath, contents);
+  assert.equal((await view()).total.calls, 2);
+  for (const bad of [contents + '{', contents + '{bad}\n', contents + '\n' + contents.split('\n')[1] + '\n']) {
+    fs.writeFileSync(ledgerPath, bad);
+    assert.equal((await api(reader)).status, 503);
+    await session(reader, event(4));
+    assert.equal(fs.readFileSync(ledgerPath, 'utf8'), bad);
+  }
+  fs.unlinkSync(ledgerPath);
+  assert.equal((await view()).total.calls, 0);
+  reader.dispose();
+  writer.dispose();
+  pass++;
+
+  // 外部编辑器可能在账本头或最后一行记录后多留空行。查询和去重不能改盘，
+  // 下一笔有效追加不得把空白夹在两条记录之间。已有的中间空行仍按损坏拒绝。
+  for (const [profile, padding] of [
+    ['trailing-lf', '\n'], ['trailing-mixed', '\r\n \t\r\n\n'], ['header-only', '\n'], ['append-first', '\n'],
+  ]) {
+    const book = open(profile), path = join(root, 'usage', digest(profile) + '.jsonl');
+    await api(book, { type: 'recording', enabled: true });
+    const seeded = profile !== 'header-only', seed = event(51);
+    if (seeded) await session(book, seed);
+    const before = fs.readFileSync(path, 'utf8');
+    await get('range=all', book); // 先预热缓存，再模拟外部改动
+    fs.appendFileSync(path, padding);
+    if (profile !== 'append-first') {
+      assert.equal((await api(book)).status, 200);
+      if (seeded) await session(book, seed);
+    }
+    assert.equal(fs.readFileSync(path, 'utf8'), before + padding);
+    await session(book, event(52));
+    const after = await api(book, null, 'range=all');
+    assert.equal(after.status, 200, profile);
+    assert.equal(after.obj.total.calls, seeded ? 2 : 1);
+    assert.equal(after.obj.missed, 0);
+    assert.doesNotMatch(fs.readFileSync(path, 'utf8'), /\n[ \t\r]*\n/);
+    await session(book, event(53));
+    const reopened = open(profile);
+    assert.equal((await get('range=all', reopened)).total.calls, seeded ? 3 : 2);
+    reopened.dispose();
+    book.dispose();
+    pass++;
+  }
+
   const key = first.models[0].key;
   const price = rates => post({ type: 'rates', key, rates });
   assert.equal((await price({ input: 10, output: 1 })).total.priced, 0);
@@ -194,7 +263,7 @@ async function run(root) {
   assert.equal(cleared.enabled, true);
   await session(b, event(40));
   assert.equal((await get()).total.priced, 1);
-  const file = join(root, 'usage', fs.readdirSync(join(root, 'usage')).find(f => f.endsWith('.jsonl')));
+  const file = join(root, 'usage', digest('web') + '.jsonl');
   const [header, firstRow] = fs.readFileSync(file, 'utf8').split('\n');
   const many = Array.from({length: 5000}, (_, i) => ({ ...JSON.parse(firstRow), id: 'test-' + i }));
   fs.writeFileSync(file, header + '\n' + many.map(r => JSON.stringify(r)).join('\n') + '\n');
@@ -204,6 +273,30 @@ async function run(root) {
   assert(!fs.readFileSync(file, 'utf8').includes('"id":"test-0"'));
   await session(b, event(42));
   assert.equal((await get()).total.calls, after.total.calls);
+  pass++;
+
+  // 同毫秒内先遇到一条只存在于历史的请求，再遇到和旧账本重叠的请求。
+  // 不能提前输出尚未补全的旧行，也不能修改下次查询会复用的旧行。
+  const twin = event(8), sibling = { ...event(7), time: twin.time };
+  const colliding = createUsageHistory(() => ({
+    async listSessions() { return [{ header: { id: 'same-time' } }]; },
+    async inspectSession(id, visit) {
+      visit({ inheritedEventCount: 0, snapshotEvents: () => [sibling, twin] });
+    }
+  }));
+  colliding.start();
+  while (colliding.progress.running) await new Promise(resolve => setImmediate(resolve));
+  const complete = sessionRow('same-time', twin);
+  const sparse = { ...complete };
+  delete sparse.sessionKey;
+  Object.freeze(sparse);
+  const merged = colliding.merge([sparse]);
+  assert.deepEqual(merged.map(row => row.id), [complete.id, sessionRow('same-time', sibling).id]);
+  assert.ok(complete.sessionKey);
+  assert.equal(merged[0].sessionKey, complete.sessionKey);
+  assert.equal(sparse.sessionKey, undefined);
+  colliding.clear();
+  assert.deepEqual(colliding.merge([sparse]), [sparse]);
   pass++;
 
   // 同一会话可同时见于过往日志、分支前缀和实时事件。历史维护在内存，不能挤掉账本。

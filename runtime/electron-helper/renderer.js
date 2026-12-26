@@ -45,9 +45,8 @@ function scheduleReboot() {
 
 /**
  * 连续启动失败次数（成功一次即清零）。
- * 首次失败多半是启动竞态：主进程 `void startTray()` / `createPetWindows()` 不等 bridge
- * 回调服务就绪（main.js 的 startBridgeCallback 未 await），渲染端首帧 fetch 会打空。
- * 这种失败 5s 重试就自愈，不该闪一条红条；持续失败才是真配置错误，照旧大声报。
+ * 主进程会等回调端口就绪再发首个请求。监听超时或宿主暂时不可用时，5s 后重试。
+ * 短暂故障不闪红条，持续失败照旧提示。
  */
 let bootFailures = 0;
 let stopWhisperView;

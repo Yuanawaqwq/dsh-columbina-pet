@@ -45,14 +45,14 @@ function normLeaf(value: unknown): StateLeaf | null {
  * 失败 / HTTP 非 2xx / 形状不对 → null（轮询侧静默重试，与其余轮询同一容错口径）。
  *
  * `wait` 传了就带 `?since=&timeout=` 走**长轮询**：宿主在"版本没变"时挂起，直到任意叶子被写过
- * （立刻返回）或超时。不传 = 立刻返回全量（改造前的语义）。
+ * （立刻返回）或超时。compact=1 允许未变化时仅返回 counter，规范化后没有要派发的叶子。
  */
 export async function fetchState(
   baseUrl = '/dsh-columbina-pet-7340/state',
   wait?: { since: number; timeoutMs: number },
 ): Promise<PollState | null> {
   try {
-    const url = wait ? `${baseUrl}?since=${wait.since}&timeout=${wait.timeoutMs}` : baseUrl;
+    const url = wait ? `${baseUrl}?since=${wait.since}&timeout=${wait.timeoutMs}&compact=1` : baseUrl;
     const res = await fetch(url, { cache: 'no-store' });
     if (!res.ok) return null;
     const raw = (await res.json().catch(() => null)) as {

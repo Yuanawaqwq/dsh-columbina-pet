@@ -33,6 +33,37 @@ function createBridgeClient(send, timers = globalThis) {
   };
 }
 
+/** Windows 上无回送地址的请求会丢失。托盘和渲染器共用监听结果，等待期间不发送业务请求。 */
+function createCallbackBridge(send, timers = globalThis) {
+  let callbackUrl, listening;
+  const client = createBridgeClient(request => send({ ...request, cb: callbackUrl }), timers);
+  return {
+    ...client,
+    listen(server, onListening) {
+      listening = new Promise(resolve => {
+        // 端口迟到时先让等候中的请求失败。之后只受理新请求，不重放已经失败的写入。
+        const timer = timers.setTimeout(() => resolve(false), 2000);
+        const finish = ok => {
+          timers.clearTimeout(timer);
+          resolve(ok);
+        };
+        server.once('error', () => finish(false));
+        server.listen(0, '127.0.0.1', () => {
+          const addr = server.address();
+          if (!addr?.port) return finish(false);
+          callbackUrl = 'http://127.0.0.1:' + addr.port + '/respond';
+          finish(true);
+          onListening();
+        });
+      });
+    },
+    async request(method, url, body) {
+      if (!callbackUrl && !(await listening)) throw new Error('bridge callback is not ready');
+      return client.request(method, url, body);
+    },
+  };
+}
+
 /** Forward a renderer request and respond to assets using the renderer's headers. */
 async function handleBridgeRequest(request, {
   bridgeRequest, open = openFile, Response = globalThis.Response, logger = console,
@@ -55,4 +86,4 @@ async function handleBridgeRequest(request, {
   return new Response(resp.body ?? '', { status: resp.status || 200, headers });
 }
 
-module.exports = { createBridgeClient, handleBridgeRequest };
+module.exports = { createBridgeClient, createCallbackBridge, handleBridgeRequest };

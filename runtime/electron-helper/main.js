@@ -50,7 +50,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { readFileSync, writeFileSync } = require('node:fs');
 const fsPromises = require('node:fs/promises');
-const { createBridgeClient, handleBridgeRequest } = require('./bridge-request.js');
+const { createCallbackBridge, handleBridgeRequest } = require('./bridge-request.js');
 // 点击穿透兜底通道的纯判定（不依赖 Electron 的 forward 鼠标钩子；见文件头注释）
 const { decideWindowIgnore, pointerZone } = require('./pointer-target.js');
 // 置顶看门狗：WS_EX_TOPMOST 只是样式位，不等于窗口真的在置顶带（见 topmost-watchdog.js 头部）
@@ -455,8 +455,18 @@ function createPetWindows() {
     win.webContents.setBackgroundThrottling(false);
     // 后台仍在渲染时，最小化也可能保持 document.hidden === false。
     // 每个窗口只通知自己的页面。重载后补发快照，避免漏掉早于脚本注册的 show。
+    let pointerTimer;
     function reportVisibility() {
-      if (!win.isDestroyed()) win.webContents.send('pet:window-visible', win.isVisible() && !win.isMinimized());
+      if (win.isDestroyed()) return;
+      const visible = win.isVisible() && !win.isMinimized();
+      win.webContents.send('pet:window-visible', visible);
+      if (visible) {
+        pointerTimer ??= setInterval(pollPointer, POINTER_POLL_MS);
+      } else {
+        clearInterval(pointerTimer);
+        pointerTimer = undefined;
+        offBodyMs.delete(win.id);
+      }
     }
     for (const event of ['show', 'restore', 'hide', 'minimize']) win.on(event, reportVisibility);
     win.webContents.on('did-finish-load', reportVisibility);
@@ -500,7 +510,7 @@ function createPetWindows() {
     //
     // 唯一不可自行决定的事：**渲染端正拿着鼠标输入时不得翻回穿透**（见 inputBusy）。
     // 本进程无从判断这件事——光看光标位置与窗口位移分不清"拖拽跟手"和"漫游/抛掷"，所以由渲染端上报。
-    const pointerTimer = setInterval(() => {
+    function pollPointer() {
       if (pointerFallbackPaused || win.isDestroyed()) return;
       const b = win.getBounds();
       if (b.width < 8 || b.height < 8) return; // 尺寸还没落定（renderer 首帧上报前）
@@ -514,7 +524,7 @@ function createPetWindows() {
       offBodyMs.set(win.id, nextMs);
       const next = decideWindowIgnore(b, point, ignoring, busy, nextMs, inputRegions.get(win.id), mg);
       if (next !== ignoring) setWindowIgnore(win, next);
-    }, POINTER_POLL_MS);
+    }
     // [置顶看门狗] 建窗时那次 setAlwaysOnTop 之后再没人复查过：外部任何一次 z 序扰动都能让桌宠
     // 沉到普通窗下面——而 `WS_EX_TOPMOST` 位还在（点击穿透的读-改-写会把它写回来），于是
     // "是不是置顶"永远查得出 true、宠物却再也看不见，用户侧只能重启 helper 才回来。
@@ -525,7 +535,8 @@ function createPetWindows() {
     // 之上，打断全屏游戏与截图。关闭的理由、代价、以及一个尚未解决的「显示桌面后误置顶」bug，
     // 都写在 topmost-watchdog.js 的文件头里 —— 要重新启用前请先读完那几节。
     let lastTopmostAssertMs = Date.now();
-    const topmostTimer = setInterval(() => {
+    let topmostTimer;
+    if (TOPMOST_WATCHDOG_ENABLED) topmostTimer = setInterval(() => {
       const nowMs = Date.now();
       const due = shouldReassertTopmost(
         {
@@ -591,9 +602,8 @@ function createPetWindows() {
 // 素材（webm/字体/光标）：宿主只回文件绝对路径，本进程自行读盘应答（二进制不过管道）。
 // 协议行统一前缀 BRIDGE_PREFIX，宿主侧按前缀区分协议与日志（console 输出也走 stdout）。
 
-let bridgeCallbackUrl = '';
-const bridge = createBridgeClient(request => {
-  process.stdout.write(BRIDGE_PREFIX + JSON.stringify({ ...request, cb: bridgeCallbackUrl }) + '\n');
+const bridge = createCallbackBridge(request => {
+  process.stdout.write(BRIDGE_PREFIX + JSON.stringify(request) + '\n');
 });
 const bridgeRequest = bridge.request;
 
@@ -635,11 +645,7 @@ function startBridgeCallback() {
   server.on('error', (e) => {
     console.error('[dsh-pet-desktop-helper] bridge callback server error:', String(e && e.message ? e.message : e));
   });
-  server.listen(0, '127.0.0.1', () => {
-    const addr = server.address();
-    bridgeCallbackUrl = 'http://127.0.0.1:' + (addr && typeof addr === 'object' ? addr.port : 0) + '/respond';
-  });
-  return server;
+  bridge.listen(server, startTray);
 }
 
 // ---------- 系统托盘：桌面端显示开关 ----------
@@ -774,10 +780,6 @@ function watchTrayLang() {
 
 async function startTray() {
   try {
-    // 请求行要携带回调 URL，而端口在 startBridgeCallback 的 listen 回调里才有值（最多等 2s）
-    for (let i = 0; BRIDGE && !bridgeCallbackUrl && i < 100; i += 1) {
-      await new Promise((r) => setTimeout(r, 20));
-    }
     const resp = await hostRequest('GET', PET_ROUTE + '/config');
     const merged = JSON.parse(resp.body || '{}');
     // 成品聚合的形状是 { <条目>: <整份配置文档> }——**顶层键不是宠物**，宠物在各条目的
@@ -835,14 +837,14 @@ app.whenReady().then(() => {
         });
       }),
     );
-    startBridgeCallback(); // 宿主应答回调服务器（stdin 在 Electron 主进程不可用，改走本地 HTTP）
+    startBridgeCallback();
   }
 
   // macOS：桌面宠物不该占 Dock——托盘才是桌面端的常驻入口，Dock 里多一个图标只会碍事
   if (TRAY_PLATFORM.hideDock && app.dock) app.dock.hide();
 
-  // 托盘：不 await（建窗与建托盘互不依赖），内部自己等 bridge 回调服务就绪
-  void startTray();
+  // 桥接模式在本地端口开始监听后初始化托盘。建窗始终并行。
+  if (!BRIDGE) void startTray();
   watchTrayLang();
 
   createPetWindows();

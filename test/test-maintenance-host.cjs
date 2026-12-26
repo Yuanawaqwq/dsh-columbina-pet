@@ -63,6 +63,12 @@ async function main() {
     check(readJsonc(file) === undefined, 'unterminated string stays unparsable');
     fs.writeFileSync(file, '{"a":1, /* never closed', 'utf8');
     check(readJsonc(file) === undefined, 'unterminated block comment stays unparsable');
+    fs.writeFileSync(file, '\uFEFF  {"value":{"name":"甲"}}\n');
+    const firstRead = readJsonc(file);
+    firstRead.value.name = '丙';
+    check(readJsonc(file).value.name === '甲', 'plain JSON with BOM returns a fresh object');
+    fs.writeFileSync(file, '\uFEFF  {"value":{"name":"乙"}}\n');
+    check(readJsonc(file).value.name === '乙', 'same-size edits are visible on the next read');
 
     // 2) PUT /config：带人设文本的既有配置被透传，不被误判损坏。
     const putDir = path.join(temp, 'put');

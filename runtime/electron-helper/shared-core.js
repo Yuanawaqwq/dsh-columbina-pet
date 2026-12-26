@@ -1901,7 +1901,7 @@ function normLeaf(value) {
 }
 async function fetchState(baseUrl = "/dsh-columbina-pet-7340/state", wait) {
 	try {
-		const url = wait ? `${baseUrl}?since=${wait.since}&timeout=${wait.timeoutMs}` : baseUrl;
+		const url = wait ? `${baseUrl}?since=${wait.since}&timeout=${wait.timeoutMs}&compact=1` : baseUrl;
 		const res = await fetch(url, { cache: "no-store" });
 		if (!res.ok) return null;
 		const raw = await res.json().catch(() => null);

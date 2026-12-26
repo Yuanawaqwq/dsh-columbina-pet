@@ -164,11 +164,13 @@ export class PollStateStore {
     let entry = this.pets.get(petId);
     if (!entry) {
       entry = { say: emptyLeaf(), anim: emptyLeaf(), position: emptyLeaf(), throw: emptyLeaf(), lock: emptyLeaf() };
-      this.pets.set(petId, entry);
     }
-    entry[leaf] = { counter: this.next(), data };
+    // 确保此前 read() 的版本号和各个叶子属于同一次快照。
+    this.pets.set(petId, { ...entry, [leaf]: { counter: this.next(), data } });
     this.wakeWaiters();
   }
+
+  get counter(): number { return this.last; }
 
   /**
    * 当前 S（GET /state 的响应体）。

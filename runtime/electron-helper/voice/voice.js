@@ -1198,7 +1198,8 @@
   var POWER_KEY = 'columbina-voice-power-v1';
   var powerPref = false;
   var powerTimer = null;
-  var powerPaused = [];
+  var powerPaused = null;
+  var powerDue = 0;
   var powerHold = false;
 
   // ---------- 待机动作池 ----------
@@ -1286,51 +1287,69 @@
     } catch (e) { /* ignore */ }
   }
 
-  function pauseIdleVideos() {
+  function idleVideo() {
+    var sprite = getSprite();
+    return sprite && !sprite.frozen && !sprite.playback ? sprite.idleVideo : null;
+  }
+
+  function holdIdleVideo(event) {
+    var video = idleVideo();
+    if (!video || (event && event.target !== video) || video.paused || video.ended) return;
+    video.pause();
+    powerPaused = video;
+  }
+
+  function setIdleHold(hold) {
+    if (hold === powerHold) return;
+    powerHold = hold;
+    if (hold) {
+      // 点播与事件可以正常换源，回到自动待机后再定格。
+      document.addEventListener('playing', holdIdleVideo, true);
+      holdIdleVideo();
+      return;
+    }
+    document.removeEventListener('playing', holdIdleVideo, true);
+    var video = powerPaused;
+    powerPaused = null;
+    // 双缓冲可能已换面，或已被占用锁冻结。只恢复这次主动暂停的前台视频。
+    if (video && video === idleVideo() && video.isConnected && video.paused && !video.ended) {
+      video.play().catch(function () { /* 换源或销毁时由动画链接管 */ });
+    }
+  }
+
+  function powerHidden() {
+    return nativeWindow ? nativeWindow.hidden : document.hidden;
+  }
+
+  function checkPowerTimer() {
     powerTimer = null;
-    if (!powerPref) return;
-    powerHold = true;
-    // 待机动画走的是 playOnce（loop=false，播完由 handleEnded 重新起一段），
-    // 所以**不能**再按 video.loop 过滤，否则一段也停不住（省电模式最早就是这么失效的）。
-    var list = document.querySelectorAll('video');
-    for (var i = 0; i < list.length; i++) {
-      var video = list[i];
-      if (video.paused || video.ended) continue;
-      try {
-        video.pause();
-        powerPaused.push(video);
-      } catch (e) { /* ignore */ }
-    }
-    // 定格期间任何试图开播的视频都按回去（宿主 /anim 点播、平衡刷新、碎碎念都会换源播放）
-    try { document.addEventListener('play', holdPlayingVideo, true); } catch (e) { /* ignore */ }
+    if (!powerPref || powerHidden()) return;
+    var remaining = powerDue - performance.now();
+    if (remaining > 0) powerTimer = setTimeout(checkPowerTimer, remaining);
+    else setIdleHold(true);
   }
 
-  /** 定格期间：谁想播就按回去。鼠标一动 kickPowerTimer 会先摘掉这个监听。 */
-  function holdPlayingVideo(e) {
-    if (!powerHold || !powerPref) return;
-    var v = e && e.target;
-    if (!v || v.tagName !== 'VIDEO') return;
-    try {
-      v.pause();
-      if (powerPaused.indexOf(v) < 0) powerPaused.push(v);
-    } catch (err) { /* ignore */ }
-  }
-
-  function resumeIdleVideos() {
-    powerHold = false;
-    try { document.removeEventListener('play', holdPlayingVideo, true); } catch (e) { /* ignore */ }
-    for (var i = 0; i < powerPaused.length; i++) {
-      try { powerPaused[i].play(); } catch (e) { /* ignore */ }
-    }
-    powerPaused.length = 0;
-  }
-
-  /** 有动静就重新计时；省电模式关着就什么都不做。 */
   function kickPowerTimer() {
-    if (!powerPref) return;
-    if (powerTimer) clearTimeout(powerTimer);
-    resumeIdleVideos();
-    powerTimer = setTimeout(pauseIdleVideos, 30000);
+    if (!powerPref || powerHidden()) return;
+    powerDue = performance.now() + 30000;
+    setIdleHold(false);
+    // 高频鼠标移动只更新截止时间。每个窗口至多保留一个定时器。
+    if (powerTimer === null) powerTimer = setTimeout(checkPowerTimer, 30000);
+  }
+
+  function syncIdleVisibility() {
+    clearTimeout(powerTimer);
+    powerTimer = null;
+    setIdleHold(powerHidden());
+    kickPowerTimer();
+  }
+
+  function syncPowerMode() {
+    for (var type of ['mousemove', 'mousedown']) {
+      if (powerPref) document.addEventListener(type, kickPowerTimer, { passive: true });
+      else document.removeEventListener(type, kickPowerTimer);
+    }
+    syncIdleVisibility();
   }
 
   function clampInterval(value) {
@@ -2222,7 +2241,9 @@
       "跟随菜单": "メニューに合わせる",
       "碎碎念": "つぶやき",
       "原声碎碎念": "録音ボイスのつぶやき",
-      "开口说话": "しゃべる",
+      "定时播放": "定期再生",
+      "AI 碎碎念不发声，定时生成会调用模型。": "AI のつぶやきは無音です。定期生成には AI モデルを使います。",
+      "开关在 DSH 设置 → 桌宠配置。": "切り替えは DSH の設定 → Pet Config で行えます。",
       "静音": "ミュート",
       "勿扰": "おやすみモード",
       "时段": "時間帯",
@@ -2452,7 +2473,9 @@
       '」的动作': '"',
       '碎碎念': 'Whisper',
       '原声碎碎念': 'Recorded whispers',
-      '开口说话': 'Speak',
+      '定时播放': 'Play on a timer',
+      'AI 碎碎念不发声，定时生成会调用模型。': 'AI whispers are silent. Each scheduled whisper uses the AI model.',
+      '开关在 DSH 设置 → 桌宠配置。': 'Turn them on or off in DSH Settings → Pet Config.',
       '静音': 'Mute',
       '勿扰': 'Quiet',
       '时段': 'Hours',
@@ -3598,6 +3621,21 @@ ${petPanelColors(".cv-settings .cv-card")}
       '" role="switch" aria-checked="' + !!on + '" aria-label="' + cvEscape(panelTr(label)) + '"></button></div>';
   }
 
+  // 只同步当前控件，保留键盘焦点、滚动位置和已生成的台词列表。
+  function syncPanelSwitch(action, on) {
+    var button = panelEl.querySelector('[data-act="' + action + '"]');
+    if (!button || button.getAttribute('aria-checked') === String(on)) return;
+    button.classList.toggle('on', on);
+    button.setAttribute('aria-checked', String(on));
+  }
+
+  function syncPanelVolume() {
+    syncPanelSwitch('mute', mutedPref);
+    var slider = panelEl.querySelector('[data-act="volume"]');
+    if (slider && slider.value !== String(volumePct())) slider.value = String(volumePct());
+    document.getElementById('cv-vol-val').textContent = volumeLabel();
+  }
+
   function refreshPlaybackLog() {
     var list = panelEl?.querySelector('.cv-log[open] ol');
     if (!list) return;
@@ -3632,11 +3670,12 @@ ${petPanelColors(".cv-settings .cv-card")}
     target.innerHTML = [
       '<section class="cv-block">',
       '<div class="cv-sec" data-sec="voice">' + panelTr('原声碎碎念') + '</div>',
-      '<div class="cv-row"><span class="cv-lab">' + panelTr('开口说话') + '</span>',
-      panelSwitch('enabled', '开口说话', enabled),
+      '<div class="cv-row"><span class="cv-lab">' + panelTr('定时播放') + '</span>',
+      panelSwitch('enabled', '定时播放', enabled),
       '<div class="cv-row"><span class="cv-lab">' + panelTr('间隔') + '</span>',
       '<input type="range" aria-label="' + panelTr('间隔') + '" min="60" max="180" step="15" value="' + intervalSec + '" data-act="interval">',
       '<span class="cv-val" id="cv-int-val">' + intervalSec + ' ' + panelTr('秒') + '</span></div>',
+      '<div class="cv-hint">' + panelTr('AI 碎碎念不发声，定时生成会调用模型。') + '<br>' + panelTr('开关在 DSH 设置 → 桌宠配置。') + '</div>',
       '</section><section class="cv-block">',
       '<div class="cv-sec" data-sec="volume">' + panelTr('音量') + '</div>',
       '<div class="cv-row"><span class="cv-lab">' + panelTr('音量') + '</span>',
@@ -3759,8 +3798,7 @@ ${petPanelColors(".cv-settings .cv-card")}
       if (pct > 0) mutedPref = false;
       saveVolumePrefs();
       applyVolume();
-      var val = document.getElementById('cv-vol-val');
-      if (val) val.textContent = volumeLabel();
+      syncPanelVolume();
       return;
     }
     if (act === 'quiet-start' || act === 'quiet-end') {
@@ -3788,20 +3826,21 @@ ${petPanelColors(".cv-settings .cv-card")}
       enabled = !enabled;
       writeLocalPrefs();
       scheduleWhisper(intervalMs());
-      renderPanel();
+      syncPanelSwitch('enabled', enabled);
       return;
     }
     if (act === 'mute') {
       mutedPref = !mutedPref;
       saveVolumePrefs();
       applyVolume();
-      renderPanel();
+      syncPanelVolume();
       return;
     }
     if (act === 'quiet') {
       quietPref.on = !quietPref.on;
       saveQuietPrefs();
-      renderPanel();
+      syncPanelSwitch('quiet', quietPref.on);
+      document.getElementById('cv-quiet-val').textContent = quietLabel();
       return;
     }
     if (act === 'interval') {
@@ -4338,14 +4377,7 @@ ${petPanelColors(".cv-settings .cv-card")}
             if (node && node.__columbinaPowerToggle) {
               powerPref = !powerPref;
               savePowerPrefs();
-              if (powerPref) {
-                document.addEventListener('mousemove', kickPowerTimer, { passive: true });
-                document.addEventListener('mousedown', kickPowerTimer, { passive: true });
-                kickPowerTimer();
-              } else {
-                if (powerTimer) { clearTimeout(powerTimer); powerTimer = null; }
-                resumeIdleVideos();
-              }
+              syncPowerMode();
               showBubble(powerPref ? '省电模式：开' : '省电模式：关', 2200, true);
               return undefined;
             }
@@ -4899,15 +4931,8 @@ ${petPanelColors(".cv-settings .cv-card")}
   readQuietPrefs();
   readPowerPrefs();
   readIdlePrefs();
-  if (powerPref) {
-    document.addEventListener('mousemove', kickPowerTimer, { passive: true });
-    document.addEventListener('mousedown', kickPowerTimer, { passive: true });
-    document.addEventListener('visibilitychange', function () {
-      if (document.hidden) resumeIdleVideos();
-      else kickPowerTimer();
-    });
-    kickPowerTimer();
-  }
+  (nativeWindow || document).addEventListener('visibilitychange', syncIdleVisibility);
+  syncPowerMode();
   (function restoreSkin(tries) {
     var ready = applySkin(skinId, { persist: false });
     if (ready) {

@@ -19,11 +19,12 @@ function video() {
   const el = new EventTarget();
   const classes = new Set();
   return Object.assign(el, {
-    style: {}, loop: false, readyState: 0, currentTime: 1, plays: 0, load: noop, pause: noop,
+    style: {}, loop: false, readyState: 0, currentTime: 1, plays: 0, load: noop,
+    paused: true, isConnected: true, pause() { el.paused = true; },
     classList: { add: k => classes.add(k), remove: k => classes.delete(k), contains: k => classes.has(k) },
     async ready() { await settle(); el.dispatchEvent(new Event('loadeddata')); await settle(); },
     end() { el.onended({ currentTarget: el }); },
-    async play() { el.plays++; },
+    async play() { el.plays++; el.paused = false; },
   });
 }
 
@@ -42,6 +43,7 @@ function desktop({ window, a, b, animations, next, reportPlayback, ms }) {
     settings + '\nreturn {animInterval: n => n === undefined ? animIntervalMs : writeAnimInterval(n)};')(
       () => s, { setItem: noop }, 'interval', ms);
   return {
+    sprite: s, startIdle: name => s.playIdleOnce(name),
     start: (name, id) => s.playOnce(name, id), loop: () => s.switchTo('idle', false),
     setMs: window.__columbinaVoice.animInterval, dispose: () => s.dispose(), idle: () => s.onWorkTick(null, 1),
   };
@@ -199,6 +201,88 @@ check('桌面 缓存命中时即使同步翻到前台，也只给新前台挂循
   h.b.readyState = 3;
   h.start('cached');
   assert.deepEqual([h.a.loop, h.b.loop, h.b.plays], [false, true, 1]);
+});
+
+function desktopPower() {
+  const h = fixture(desktop, 0);
+  const listeners = new Map(), nativeWindow = { hidden: false };
+  const doc = {
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    removeEventListener(type, fn) { if (listeners.get(type) === fn) listeners.delete(type); },
+  };
+  let now = 0, scheduled = 0;
+  const sync = new Function('document', 'nativeWindow', 'getSprite', 'performance', 'setTimeout', 'clearTimeout',
+    'let powerPref = false, powerPaused = null, powerHold = false, powerTimer = null, powerDue = 0;\n' +
+    between(voice, 'function idleVideo()', 'function clampInterval(') +
+    'return { enable(value) { powerPref = value; syncPowerMode(); }, visibility: syncIdleVisibility };')(
+      doc, nativeWindow, () => h.sprite, { now: () => now },
+      (fn, delay) => { scheduled++; return h.window.setTimeout(fn, delay); }, h.window.clearTimeout);
+  return Object.assign(h, sync, {
+    listeners, scheduled: () => scheduled,
+    emit: (type, target) => listeners.get(type)?.({ target }),
+    hide(value) { nativeWindow.hidden = value; sync.visibility(); },
+    advance(ms) { now += ms; },
+    tick(ms, elapsed = ms) {
+      now += elapsed;
+      const [fn] = h.waits(ms);
+      assert(fn, '缺少等待 ' + ms + ' ms 的定时器');
+      h.timers.delete(fn);
+      fn();
+    },
+  });
+}
+check('桌面 高频移动只更新省电截止时间，最后一次操作满 30 秒才定格', async () => {
+  const h = desktopPower();
+  h.startIdle('walk'); await h.b.ready();
+  h.enable(true);
+  h.advance(12000);
+  for (let i = 0; i < 100; i++) h.emit('mousemove');
+  assert.equal(h.scheduled(), 1);
+  h.tick(30000, 18000);
+  assert(!h.b.paused);
+  h.tick(12000);
+  assert(h.b.paused);
+  h.emit('mousedown');
+  assert(!h.b.paused && h.a.paused);
+  h.enable(false);
+  assert.deepEqual([h.listeners.size, h.timers.size], [0, 0]);
+  h.dispose();
+});
+check('桌面 待机时同名点播沿用加载，正常播完，回到自动待机才暂停', async () => {
+  const h = desktopPower();
+  h.startIdle('A'); await h.b.ready();
+  h.enable(true); h.tick(30000);
+  assert(h.b.paused);
+  h.startIdle('B'); h.start('B', 'user'); await h.a.ready();
+  h.emit('playing', h.a);
+  assert(!h.a.paused);
+  h.a.end();
+  assert.deepEqual(h.reports, ['user:playing', 'user:ended']);
+  h.startIdle('C'); await h.b.ready();
+  h.emit('playing', h.b);
+  assert(h.b.paused);
+  h.enable(false);
+  assert(!h.b.paused && h.a.paused);
+  h.dispose();
+});
+check('桌面 隐藏暂停待机，显示时不解冻、不复播旧层或已卸载的视频', async () => {
+  const h = desktopPower();
+  h.startIdle('A'); await h.b.ready();
+  h.enable(false); h.hide(true);
+  assert(h.b.paused);
+  h.hide(false);
+  assert(!h.b.paused && h.a.paused);
+  h.hide(true);
+  h.sprite.frozen = true;
+  h.hide(false);
+  assert(h.b.paused);
+  h.sprite.frozen = false;
+  h.startIdle('B'); await h.a.ready();
+  h.hide(true);
+  h.a.isConnected = false;
+  h.hide(false);
+  assert(h.a.paused && h.b.paused);
+  h.dispose();
 });
 
 (async () => {

@@ -126,8 +126,7 @@ function topmostLevel(platform) {
  * 关闭的理由、代价和已知的未解 bug 见文件头第二 ~ 四节。
  * 需要时改成 `true` 重新构建，但要先接受那些代价。
  *
- * 关闭后定时器仍按 `TOPMOST_WATCHDOG_TICK_MS` 空转（每秒一次纯判定，只读几个布尔值，
- * 开销可忽略）；保留它是因为源码守卫测试锚在 `topmostTimer = setInterval(...)` 上。
+ * 关闭时不创建复查定时器。建窗时仍使用相同平台层级完成一次初始置顶。
  */
 const TOPMOST_WATCHDOG_ENABLED = false;
 

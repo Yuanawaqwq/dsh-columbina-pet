@@ -11,7 +11,7 @@
 <p><strong>中文</strong> | <a href="README.en.md">English</a> | <a href="README.ja.md">日本語</a></p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-a98cc9.svg)](LICENSE)
-![DSH](https://img.shields.io/badge/DSH-0.2.x%20%7C%200.3.0--rc.4-a98cc9.svg)
+![DSH](https://img.shields.io/badge/DSH-0.2.x%20%7C%200.3.0--rc.5-a98cc9.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-a98cc9.svg)
 
 <br />
@@ -55,6 +55,13 @@
 ## 更新公告
 
 > 逐版本明细见 [CHANGELOG.md](./CHANGELOG.md)；可下载的包见 [Releases](https://github.com/Yuanawaqwq/dsh-columbina-pet/releases)。最近几个版本会在这里留一段，说明**改了什么、要不要动设置**。
+
+### 1.3.2
+
+新增 DeepSeek Harness **0.3.0-rc.5** 支持。升级后请完整退出并重开 DSH，刷新已打开的网页。已有设置和语音库继续使用。
+
+- 桌面静音后拖动音量滑块会解除静音。切换定时播放、静音或勿扰时保留焦点和滚动位置。网页音量与静音保存在当前浏览器，原声定时播放偏好由 DSH 保存。
+- 修复用量账本末尾多留空行后再次记账报 503 的问题。减少隐藏时的轮询、长账本的重复解析和启动时的语音文件扫描。
 
 ### 1.3.1
 
@@ -245,7 +252,7 @@ AI 碎碎念始终静音，包括手动生成和不带图的气泡。普通聊�
 
 | 项 | 要求 |
 | --- | --- |
-| DSH | 已在隔离环境通过安装检查的版本包括 0.2.0-rc.1–rc.2、0.2.1-rc.1–rc.5、0.2.2-rc.1–rc.5、0.3.0-rc.1–rc.4 |
+| DSH | 已在隔离环境通过安装检查的版本包括 0.2.0-rc.1–rc.2、0.2.1-rc.1–rc.5、0.2.2-rc.1–rc.5、0.3.0-rc.1–rc.5 |
 | Node.js | ≥ 22.12 |
 | 系统 | Windows / macOS / Linux |
 | Electron | 43.3.0（首次运行自动下载，或手动 `node scripts/ensure-electron.mjs`） |
@@ -358,7 +365,7 @@ npm install dsh-columbina-pet
 ```jsonc
 {
   "dependencies": {
-    "dsh-columbina-pet": "^1.2.2"
+    "dsh-columbina-pet": "^1.3.2"
   },
   "dsh": {
     "profile": {
@@ -373,12 +380,14 @@ npm install dsh-columbina-pet
 
 **完整退出 DSH 再打开**（关窗口、刷新页面都不算重启）。
 
-### 从 npm 安装（1.3.1）
+### 从 npm 安装（1.3.2）
 
 ```bash
 cd ~/.dsh/profiles/<你的 profile>
-npm install dsh-columbina-pet@1.3.1
+npm install dsh-columbina-pet@1.3.2
 ```
+
+> 在 DSH 0.3.0-rc.5 上，pnpm 可能提示缺少由宿主和网页提供的依赖。请先核对安装退出码和重启后的插件状态。若插件无法加载，请检查具体报错。
 
 装完同样把 `dsh-columbina-pet` 加进 profile 的 `dsh.profile.bundles`，然后**完整退出 DSH 再打开**。
 

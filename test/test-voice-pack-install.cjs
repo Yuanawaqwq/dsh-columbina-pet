@@ -259,6 +259,7 @@ async function run() {
     pass++;
 
     const { target: readyTarget, marker: readyMarker } = pathsFor('ready-host');
+    let scans = 0, fallbackScans = 0, lockBusy = false;
     seed(readyTarget, tracks, 'ready');
     const host = fs.readFileSync(path.join(repo, 'lib', 'index.js'), 'utf8');
     const hostEnsure = host.slice(host.indexOf('function refreshVoicePackMarker()'), host.indexOf('/**\n * 同装上游'));
@@ -270,13 +271,21 @@ async function run() {
       'officialVoiceStatus', 'assetsHealth', 'spawn',
       hostEnsure + '\nreturn { boot: ensureVoicePack, repair: async (rest, method) => {\n' + hostRepair + '\n} };',
     )(
-      path.join, path.dirname, readyTarget, path.dirname(readyTarget), version, withPathLock, () => ({ manifest }),
-      inspectVoicePack, writeVoicePackMarker, () => inspectVoicePack(readyTarget, manifest), voice => ({ voice }),
+      path.join, path.dirname, readyTarget, path.dirname(readyTarget), version,
+      (...args) => lockBusy ? Promise.resolve(null) : withPathLock(...args), () => ({ manifest }),
+      (...args) => { scans++; return inspectVoicePack(...args); }, writeVoicePackMarker,
+      () => { fallbackScans++; return inspectVoicePack(readyTarget, manifest); }, voice => ({ voice }),
       () => assert.fail('already-ready host must not start the installer'),
     );
     const staleMarker = JSON.stringify({ version: '1.2.9', files: tracks.length, dir: readyTarget });
     fs.writeFileSync(readyMarker, staleMarker);
     await boot();
+    assert.deepEqual([scans, fallbackScans], [1, 0], 'ready startup checks every track once, under lock');
+    lockBusy = true;
+    await boot();
+    assert.deepEqual([scans, fallbackScans], [1, 1], 'a busy lock still checks readiness without writing');
+    lockBusy = false;
+    pass++;
     const marker = JSON.parse(fs.readFileSync(readyMarker, 'utf8'));
     assert.equal(marker.version, version);
     assert.equal(marker.dir, readyTarget);

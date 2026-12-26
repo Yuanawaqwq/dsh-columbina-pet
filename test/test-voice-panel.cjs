@@ -270,6 +270,17 @@ checks.push(['时段摘要 #cv-quiet-val', /id="cv-quiet-val"/.test(quiet)]);
 
 // ---- 交互：拖动滑杆 / 切换静音 / 改时段 ----
 const panelEl = created.find((el) => el.id === 'columbina-voice-panel');
+const fields = Object.fromEntries(['mute', 'quiet', 'enabled', 'volume'].map(act => {
+  const field = makeEl(act === 'volume' ? 'input' : 'button');
+  field.classList.toggle = (key, on) => { if (key === 'on') field.on = on; };
+  return ['[data-act="' + act + '"]', field];
+}));
+const queryPanel = panelEl.querySelector;
+panelEl.querySelector = selector => fields[selector] || queryPanel(selector);
+const muted = fields['[data-act="mute"]'];
+const slider = fields['[data-act="volume"]'];
+const initialWrites = cvBody.htmlWrites;
+checks.push(['原声设置指明 AI 定时生成的位置与调用', vol.includes('定时播放') && vol.includes('AI 碎碎念不发声') && vol.includes('调用模型') && vol.includes('DSH 设置 → 桌宠配置')]);
 function fakeSlider(act, value) {
   return { id: '', value: String(value), getAttribute: (k) => (k === 'data-act' ? act : null) };
 }
@@ -292,9 +303,13 @@ checks.push(['拖滑杆 → 存 0.35', (volStore() || {}).volume === 0.35]);
 
 panelEl.fire('click', { target: fakeButton('mute') });
 checks.push(['点静音 → 存 muted=true', (volStore() || {}).muted === true]);
+checks.push(['静音同步开关、无障碍状态和滑杆', muted.on && muted.getAttribute('aria-checked') === 'true' &&
+  slider.value === '0' && doc.getElementById('cv-vol-val').textContent === '静音']);
 
 panelEl.fire('input', { target: fakeSlider('volume', 70) });
 checks.push(['拖到 70 → 自动解除静音', (volStore() || {}).muted === false && (volStore() || {}).volume === 0.7]);
+checks.push(['解除静音无需重开面板即可看到正确开关和数值', muted.on === false && muted.getAttribute('aria-checked') === 'false' &&
+  slider.value === '70' && doc.getElementById('cv-vol-val').textContent === '70%']);
 
 panelEl.fire('change', { target: fakeSlider('quiet-start', '21:30') });
 panelEl.fire('change', { target: fakeSlider('quiet-end', '07:15') });
@@ -305,6 +320,7 @@ checks.push(['非法时间被丢弃', (quietStore() || {}).start === 21 * 60 + 3
 
 panelEl.fire('click', { target: fakeButton('quiet') });
 checks.push(['点勿扰开关 → 存 on=true', (quietStore() || {}).on === true]);
+checks.push(['勿扰和时段摘要同步', fields['[data-act="quiet"]'].on && doc.getElementById('cv-quiet-val').textContent.includes('21:30–07:15')]);
 
 // ---- 拖动间隔滑杆：即时生效、不重建面板、不跳滚动位置 ----
 const localPrefs = () => {
@@ -316,11 +332,17 @@ panelEl.fire('input', { target: fakeSlider('interval', 120) });
 checks.push(['拖间隔滑杆 → 存 120 秒', (localPrefs() || {}).intervalSec === 120]);
 checks.push(['拖间隔滑杆 → 文案跟着变', (created.find((el) => el.id === 'cv-int-val') || {}).textContent === '120 秒']);
 
-const lenBefore = cvBody._html.length;
 cvBody.scrollTop = 120;
-panelEl.fire('click', { target: fakeButton('mute') });   // 这一步会重建面板
+panelEl.fire('click', { target: fakeButton('mute') });
+panelEl.fire('click', { target: fakeButton('enabled') });
+checks.push(['原声开关同步设置', fields['[data-act="enabled"]'].getAttribute('aria-checked') === String(api.enabled)]);
+panelEl.fire('click', { target: fakeButton('enabled') });
+checks.push(['调节声音、静音和勿扰不重建台词列表，不丢滚动位置', cvBody.htmlWrites === initialWrites && cvBody.scrollTop === 120]);
+const langButton = fakeButton('lang');
+langButton.getAttribute = key => ({ 'data-act': 'lang', 'data-kind': 'panel', 'data-v': '' })[key];
+panelEl.fire('click', { target: langButton });
 checks.push(['重渲染后滚动位置留在原地', cvBody.scrollTop === 120]);
-checks.push(['重渲染确实发生了', cvBody._html.length > 0 && cvBody._html !== '']);
+checks.push(['语言切换时重渲染确实发生了', cvBody.htmlWrites > initialWrites && cvBody._html.length > 0]);
 
 // ---- 面板语言：独立于菜单、可跟随、字典真的生效 ----
 const langHtml = panelHtml('lang');
@@ -331,6 +353,7 @@ checks.push(['面板语言默认跟随菜单（zh 下三个 chip 都不是当前
 api.setLang('panel', 'ja');
 checks.push(['设置面板语言 → ja', api.lang.panel === 'ja']);
 const jaPanel = panelHtml('voice');
+checks.push(['日文区分原声和 AI 定时生成', jaPanel.includes('定期再生') && jaPanel.includes('AI のつぶやきは無音')]);
 checks.push(['播放记录随面板切日文', jaPanel.includes('再生履歴') && jaPanel.includes('会話の本文は含みません')]);
 checks.push(['日文面板文案生效', jaPanel.indexOf('録音ボイスのつぶやき') >= 0 && jaPanel.indexOf('碎碎念') < 0]);
 checks.push(['日文面板语言 chip 高亮在 日本語', /class="cv-chip on" data-act="lang" data-kind="panel" data-v="ja"/.test(jaPanel)]);
@@ -342,6 +365,7 @@ checks.push(['面板语言独立于菜单（菜单换 en 面板仍 ja）', enPan
 api.setLang('panel', '');
 const followPanel = panelHtml('voice');
 checks.push(['播放记录跟随菜单英文', followPanel.includes('Playback log') && followPanel.includes('No message text')]);
+checks.push(['英文区分原声和 AI 定时生成', followPanel.includes('Play on a timer') && followPanel.includes('AI whispers are silent')]);
 checks.push(['面板语言回到「跟随菜单」→ 用菜单语言', followPanel.indexOf('Recorded whispers') >= 0]);
 checks.push(['跟随菜单后 api.lang.panel 为空串', api.lang.panel === '']);
 
