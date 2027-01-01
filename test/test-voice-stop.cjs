@@ -70,21 +70,20 @@ function makeHost(sharedIn, opts) {
     autoEpoch: { current: 0 },
     source: { current: null },
     recent: { current: [] },
-    prefs: { current: { voiceLang: 'zh', subLang: 'zh' } },
-    bubbleTimer: { current: null }
+    prefs: { current: { voiceLang: 'zh', subLang: 'zh' } }
   };
   const timers = [];
   const api = new Function(
     'webLineFile', 'webLineText', 'webLineKey', 'wvPrefsRef', 'wvRecentRef', 'wvAudioRef', 'wvSeqRef',
     'wvAudioGuardRef', 'wvBlockedRef', 'wvBlockedRevokeRef', 'wvAutoVoiceEpochRef', 'wvAudioSourceRef', 'Audio', 'WEB_VOICE_API', 'webEffectiveVolume', 'triggerWhisper',
-    'whisperSubtitleEl', 'trackWhisperSubtitleAudio', 'extendWhisperSubtitle', 'whisperBubbleTimerRef',
-    'window', 'console', 'setWhisperBubbleOn', 'webPrefsShared', 'webAutoVoiceAllowed',
+    'whisperSubtitleEl', 'trackWhisperSubtitleAudio', 'extendWhisperSubtitle',
+    'window', 'console', 'webPrefsShared', 'webAutoVoiceAllowed',
     src + '\nreturn playWebLine;'
   )(
     () => 'zh/01.ogg', () => ((opts && typeof opts.text === 'string') ? opts.text : ''), () => 'n:01.ogg', refs.prefs, refs.recent, refs.audio, refs.seq,
     refs.guard, refs.blocked, refs.blockedRevoke, refs.autoEpoch, refs.source, FakeAudio, '', () => 0.5, (opts && opts.whisper) || (() => {}), null, () => {}, (opts && opts.extend) || (() => {}),
-    refs.bubbleTimer, { setTimeout(fn, ms) { timers.push({ fn, ms }); return timers.length; }, clearTimeout() {} },
-    { log() {}, warn() {} }, (opts && opts.bubble) || (() => {}), shared, () => !shared.autoPaused
+    { setTimeout(fn, ms) { timers.push({ fn, ms }); return timers.length; }, clearTimeout() {} },
+    { log() {}, warn() {} }, shared, () => !shared.autoPaused
   );
   return { api, refs, audios, pending, timers };
 }

@@ -7,227 +7,231 @@ const REPO = require('path').join(__dirname, '..');
 const SRC = path.join(REPO, 'runtime/electron-helper/voice/voice.js');
 const src = fs.readFileSync(SRC, 'utf8');
 
-function makeEl(tag) {
-  const el = {
-    tagName: String(tag || 'div').toUpperCase(),
-    id: '',
-    _html: '',
-    children: [],
-    style: { setProperty() {}, getPropertyValue() { return ''; } },
-    dataset: {},
-    classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
-    attributes: {},
-    value: '',
-    textContent: '',
-    scrollTop: 0,
-    offsetTop: 0,
-    offsetHeight: 0,
-    offsetWidth: 0,
-    isConnected: true,
-    _on: {},
-    addEventListener(type, fn, options) {
-      (el._on[type] = el._on[type] || []).push(fn);
-      options?.signal?.addEventListener('abort', () => el.removeEventListener(type, fn));
-    },
-    setPointerCapture(id) { el.captured = id; },
-    hasPointerCapture(id) { return el.captured === id; },
-    releasePointerCapture() { delete el.captured; },
-    fire(type, ev) { (el._on[type] || []).forEach((fn) => fn(ev)); },
-    removeEventListener(type, fn) { if (el._on[type]) el._on[type] = el._on[type].filter((listener) => listener !== fn); },
-    setAttribute(k, v) { el.attributes[k] = v; if (k === 'value') el.value = v; },
-    getAttribute(k) { return el.attributes[k]; },
-    toggleAttribute(k, on) { if (on) el.attributes[k] = ''; else delete el.attributes[k]; },
-    removeChild() {},
-    remove() {},
-    appendChild(c) { el.children.push(c); return c; },
-    insertAdjacentHTML() {},
-    getBoundingClientRect() { return { left: 0, top: 0, width: 462, height: 600, bottom: 600, right: 462 }; },
-    play() { return Promise.resolve(); },
-    pause() {},
-    load() {},
-    cloneNode() { return makeEl(tag); },
-    querySelector(selector) {
-      if (selector === '.cv-theme') return themeButton;
-      if (selector === '.cv-card') return card;
-      if (selector === '.cv-head') return head;
-      return makeEl('div');
-    },
-    querySelectorAll() { return []; },
-    closest() { return null; },
-  };
-  Object.defineProperty(el, 'innerHTML', {
-    get() { return el._html; },
-    set(v) { el._html = String(v); el.htmlWrites = (el.htmlWrites || 0) + 1; },
-  });
-  Object.defineProperty(el, 'className', {
-    get() { return el._cls || ''; },
-    set(v) { el._cls = String(v); },
-  });
-  return el;
-}
-
-const store = new Map();
-const created = [];
-const audioSources = [];
-const cvBody = makeEl('div'); // 假 DOM 不解析 innerHTML，单独给 #cv-body 一个稳定节点
-const themeButton = makeEl('button'), card = makeEl('div'), head = makeEl('div');
-cvBody.querySelector = selector => ({
-  '[data-sec="volume"]': { parentElement: { offsetTop: 150 } },
-  '[data-sec="quiet"]': { parentElement: { offsetTop: 300 } },
-})[selector] || null;
-const documentEvents = makeEl('document');
-const windowEvents = makeEl('window');
-const immediateTimers = [];
-const win = {};
-const doc = {
-  readyState: 'complete',
-  hidden: false,
-  currentScript: { src: 'file:///C:/pet/runtime/electron-helper/voice/voice.js' },
-  documentElement: makeEl('html'),
-  head: makeEl('head'),
-  body: makeEl('body'),
-  title: 'pet',
-  createElement(tag) { const el = makeEl(tag); created.push(el); return el; },
-  createTextNode(t) { return { nodeValue: String(t) }; },
-  getElementById(id) {
-    if (id === 'columbina-usage') return null;
-    if (id === 'cv-body') return cvBody; // renderPanel 只往这个节点里写
-    const hit = created.find((el) => el.id === id);
-    if (hit) return hit;
-    const el = makeEl('span'); // 面板里的小节点（#cv-int-val 等）：按 id 复用，便于断言
-    el.id = id;
-    created.push(el);
+// 一份桌面默认值对应一个新文档。每次在独立页面跑完整启动和设置面板。
+const usage = fs.readFileSync(path.join(REPO, 'runtime/electron-helper/usage.js'), 'utf8');
+const settingsSource = fs.readFileSync(path.join(path.dirname(SRC), 'voice-settings.js'), 'utf8');
+function createPage(prefs) {
+  function makeEl(tag) {
+    const el = {
+      tagName: String(tag || 'div').toUpperCase(),
+      id: '',
+      _html: '',
+      children: [],
+      style: { setProperty() {}, getPropertyValue() { return ''; } },
+      dataset: {},
+      classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+      attributes: {},
+      value: '',
+      textContent: '',
+      scrollTop: 0,
+      offsetTop: 0,
+      offsetHeight: 0,
+      offsetWidth: 0,
+      isConnected: true,
+      _on: {},
+      addEventListener(type, fn, options) {
+        (el._on[type] = el._on[type] || []).push(fn);
+        options?.signal?.addEventListener('abort', () => el.removeEventListener(type, fn));
+      },
+      setPointerCapture(id) { el.captured = id; },
+      hasPointerCapture(id) { return el.captured === id; },
+      releasePointerCapture() { delete el.captured; },
+      fire(type, ev) { (el._on[type] || []).forEach((fn) => fn(ev)); },
+      removeEventListener(type, fn) { if (el._on[type]) el._on[type] = el._on[type].filter((listener) => listener !== fn); },
+      setAttribute(k, v) { el.attributes[k] = v; if (k === 'value') el.value = v; },
+      getAttribute(k) { return el.attributes[k]; },
+      toggleAttribute(k, on) { if (on) el.attributes[k] = ''; else delete el.attributes[k]; },
+      removeChild() {},
+      remove() {},
+      appendChild(c) { el.children.push(c); return c; },
+      insertAdjacentHTML() {},
+      getBoundingClientRect() { return { left: 0, top: 0, width: 462, height: 600, bottom: 600, right: 462 }; },
+      play() { return Promise.resolve(); },
+      pause() {},
+      load() {},
+      cloneNode() { return makeEl(tag); },
+      querySelector(selector) {
+        if (selector === '.cv-theme') return themeButton;
+        if (selector === '.cv-card') return card;
+        if (selector === '.cv-head') return head;
+        return makeEl('div');
+      },
+      querySelectorAll() { return []; },
+      closest() { return null; },
+    };
+    Object.defineProperty(el, 'innerHTML', {
+      get() { return el._html; },
+      set(v) { el._html = String(v); el.htmlWrites = (el.htmlWrites || 0) + 1; },
+    });
+    Object.defineProperty(el, 'className', {
+      get() { return el._cls || ''; },
+      set(v) { el._cls = String(v); },
+    });
     return el;
-  },
-  querySelector() { return null; },
-  querySelectorAll() { return []; },
-  addEventListener: documentEvents.addEventListener,
-  removeEventListener: documentEvents.removeEventListener,
-  execCommand() {},
-};
-const ctx = {
-  window: win,
-  document: doc,
-  location: { search: '?configUrl=http://127.0.0.1:60087/dsh-columbina-pet-7340/config', href: 'file:///C:/pet/runtime/electron-helper/index.html' },
-  navigator: { language: 'zh-CN', userAgent: 'node-test' },
-  console: { log() {}, info() {}, warn() {}, error(...a) { console.error('[voice.js]', ...a); } },
-  setTimeout(fn, ms) { if (ms === 0) immediateTimers.push(fn); return 0; },
-  clearTimeout() {},
-  setInterval() { return 0; },
-  clearInterval() {},
-  requestAnimationFrame() { return 0; },
-  cancelAnimationFrame() {},
-  fetch() { return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}), text: () => Promise.resolve('') }); },
-  URL,
-  URLSearchParams,
-  AbortController,
-  Date,
-  Math,
-  JSON,
-  Promise,
-  Map,
-  Set,
-  Object,
-  Array,
-  String,
-  Number,
-  Boolean,
-  RegExp,
-  Error,
-  isFinite,
-  parseFloat,
-  parseInt,
-  encodeURIComponent,
-  decodeURIComponent,
-  Audio: function Audio(src) {
-    audioSources.push(src);
-    return { play() { return Promise.resolve(); }, pause() {}, addEventListener() {}, load() {}, volume: 1, currentTime: 0, src: '' };
-  },
-  Image: function Image() { return makeEl('img'); },
-  MutationObserver: function MutationObserver() { return { observe() {}, disconnect() {}, takeRecords() { return []; } }; },
-  ResizeObserver: function ResizeObserver() { return { observe() {}, disconnect() {} }; },
-  matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-  getComputedStyle: () => ({ getPropertyValue() { return ''; } }),
-  localStorage: {
-    getItem(k) { return store.has(k) ? store.get(k) : null; },
-    setItem(k, v) { store.set(k, String(v)); },
-    removeItem(k) { store.delete(k); },
-  },
-  performance: { now: () => Date.now() },
-  crypto: { randomUUID: () => 'x' },
-  requestIdleCallback(cb) { return 0; },
-  cancelIdleCallback() {},
-};
-ctx.window = win;
-Object.assign(win, {
-  document: doc,
-  location: ctx.location,
-  navigator: ctx.navigator,
-  console: ctx.console,
-  setTimeout: ctx.setTimeout,
-  clearTimeout: ctx.clearTimeout,
-  setInterval: ctx.setInterval,
-  clearInterval: ctx.clearInterval,
-  requestAnimationFrame: ctx.requestAnimationFrame,
-  Audio: ctx.Audio,
-  Image: ctx.Image,
-  MutationObserver: ctx.MutationObserver,
-  ResizeObserver: ctx.ResizeObserver,
-  matchMedia: ctx.matchMedia,
-  getComputedStyle: ctx.getComputedStyle,
-  localStorage: ctx.localStorage,
-  performance: ctx.performance,
-  fetch: ctx.fetch,
-  innerWidth: 2560,
-  innerHeight: 1600,
-  devicePixelRatio: 1.5,
-  addEventListener: windowEvents.addEventListener,
-  removeEventListener: windowEvents.removeEventListener,
-  __COLUMBINA_VOICE: {
-    clips: [{ id: 'c1', file: 'official/a.ogg', text: '测试台词', scene: 'night', tags: [] }],
-    menu: [],
-    lines: [{
-      label: '闲聊·歌',
-      tab: '角色语音',
-      t: { zh: '我的歌并不为谁而唱。', ja: '誰かのために歌うわけじゃない。', en: 'I do not sing for anyone in particular.' },
-      f: { zh: 'zh/00.ogg', ja: 'ja/00.ogg', en: 'en/00.ogg' },
-      labels: ['sing'],
-    }, {
-      label: '关于哥伦比娅自己·眼罩',
-      tab: '角色语音',
-      t: { zh: '很久以前的夜空。', en: 'Under the moonlight.' },
-      f: { zh: 'zh/17.ogg' },
-    }, {
-      label: '关于桑多涅·发条其三',
-      tab: '角色语音',
-      t: { zh: '第三段台词。' },
-      panelOrder: 0.5,
-    }],
-    scenes: {},
-  },
-});
+  }
 
-vm.createContext(ctx);
-let loadErr = null;
-try {
-  const usage = fs.readFileSync(path.join(REPO, 'runtime/electron-helper/usage.js'), 'utf8');
+  const store = new Map();
+  if (prefs) store.set('columbina-voice-local-v1', JSON.stringify(prefs));
+  const created = [];
+  const audioSources = [];
+  const cvBody = makeEl('div'); // 假 DOM 不解析 innerHTML，单独给 #cv-body 一个稳定节点
+  const themeButton = makeEl('button'), card = makeEl('div'), head = makeEl('div');
+  cvBody.querySelector = selector => ({
+    '[data-sec="volume"]': { parentElement: { offsetTop: 150 } },
+    '[data-sec="quiet"]': { parentElement: { offsetTop: 300 } },
+  })[selector] || null;
+  const documentEvents = makeEl('document');
+  const windowEvents = makeEl('window');
+  const immediateTimers = [];
+  const win = {};
+  const doc = {
+    readyState: 'complete',
+    hidden: false,
+    currentScript: { src: 'file:///C:/pet/runtime/electron-helper/voice/voice.js' },
+    documentElement: makeEl('html'),
+    head: makeEl('head'),
+    body: makeEl('body'),
+    title: 'pet',
+    createElement(tag) { const el = makeEl(tag); created.push(el); return el; },
+    createTextNode(t) { return { nodeValue: String(t) }; },
+    getElementById(id) {
+      if (id === 'columbina-usage') return null;
+      if (id === 'cv-body') return cvBody; // renderPanel 只往这个节点里写
+      const hit = created.find((el) => el.id === id);
+      if (hit) return hit;
+      const el = makeEl('span'); // 面板里的小节点（#cv-int-val 等）：按 id 复用，便于断言
+      el.id = id;
+      created.push(el);
+      return el;
+    },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    addEventListener: documentEvents.addEventListener,
+    removeEventListener: documentEvents.removeEventListener,
+    execCommand() {},
+  };
+  const ctx = {
+    window: win,
+    document: doc,
+    location: { search: '?configUrl=http://127.0.0.1:60087/dsh-columbina-pet-7340/config', href: 'file:///C:/pet/runtime/electron-helper/index.html' },
+    navigator: { language: 'zh-CN', userAgent: 'node-test' },
+    console: { log() {}, info() {}, warn() {}, error(...a) { console.error('[voice.js]', ...a); } },
+    setTimeout(fn, ms) { if (ms === 0) immediateTimers.push(fn); return 0; },
+    clearTimeout() {},
+    setInterval() { return 0; },
+    clearInterval() {},
+    requestAnimationFrame() { return 0; },
+    cancelAnimationFrame() {},
+    fetch() { return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}), text: () => Promise.resolve('') }); },
+    URL,
+    URLSearchParams,
+    AbortController,
+    Date,
+    Math,
+    JSON,
+    Promise,
+    Map,
+    Set,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    Error,
+    isFinite,
+    parseFloat,
+    parseInt,
+    encodeURIComponent,
+    decodeURIComponent,
+    Audio: function Audio(src) {
+      audioSources.push(src);
+      return { play() { return Promise.resolve(); }, pause() {}, addEventListener() {}, load() {}, volume: 1, currentTime: 0, src: '' };
+    },
+    Image: function Image() { return makeEl('img'); },
+    MutationObserver: function MutationObserver() { return { observe() {}, disconnect() {}, takeRecords() { return []; } }; },
+    ResizeObserver: function ResizeObserver() { return { observe() {}, disconnect() {} }; },
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    getComputedStyle: () => ({ getPropertyValue() { return ''; } }),
+    localStorage: {
+      getItem(k) { return store.has(k) ? store.get(k) : null; },
+      setItem(k, v) { store.set(k, String(v)); },
+      removeItem(k) { store.delete(k); },
+    },
+    performance: { now: () => Date.now() },
+    crypto: { randomUUID: () => 'x' },
+    requestIdleCallback(cb) { return 0; },
+    cancelIdleCallback() {},
+  };
+  ctx.window = win;
+  Object.assign(win, {
+    document: doc,
+    location: ctx.location,
+    navigator: ctx.navigator,
+    console: ctx.console,
+    setTimeout: ctx.setTimeout,
+    clearTimeout: ctx.clearTimeout,
+    setInterval: ctx.setInterval,
+    clearInterval: ctx.clearInterval,
+    requestAnimationFrame: ctx.requestAnimationFrame,
+    Audio: ctx.Audio,
+    Image: ctx.Image,
+    MutationObserver: ctx.MutationObserver,
+    ResizeObserver: ctx.ResizeObserver,
+    matchMedia: ctx.matchMedia,
+    getComputedStyle: ctx.getComputedStyle,
+    localStorage: ctx.localStorage,
+    performance: ctx.performance,
+    fetch: ctx.fetch,
+    innerWidth: 2560,
+    innerHeight: 1600,
+    devicePixelRatio: 1.5,
+    addEventListener: windowEvents.addEventListener,
+    removeEventListener: windowEvents.removeEventListener,
+    __COLUMBINA_VOICE: {
+      clips: [{ id: 'c1', file: 'official/a.ogg', text: '测试台词', scene: 'night', tags: [] }],
+      menu: [],
+      lines: [{
+        label: '闲聊·歌',
+        tab: '角色语音',
+        t: { zh: '我的歌并不为谁而唱。', ja: '誰かのために歌うわけじゃない。', en: 'I do not sing for anyone in particular.' },
+        f: { zh: 'zh/00.ogg', ja: 'ja/00.ogg', en: 'en/00.ogg' },
+        labels: ['sing'],
+      }, {
+        label: '关于哥伦比娅自己·眼罩',
+        tab: '角色语音',
+        t: { zh: '很久以前的夜空。', en: 'Under the moonlight.' },
+        f: { zh: 'zh/17.ogg' },
+      }, {
+        label: '关于桑多涅·发条其三',
+        tab: '角色语音',
+        t: { zh: '第三段台词。' },
+        panelOrder: 0.5,
+      }],
+      scenes: {},
+    },
+  });
+
+  vm.createContext(ctx);
   vm.runInContext(usage, ctx, { filename: 'usage.js' });
   vm.runInContext(src, ctx, { filename: 'voice.js' });
-} catch (e) {
-  loadErr = e;
-}
+  const api = win.__columbinaVoice;
 
-const api = win.__columbinaVoice;
-if (!api) {
-  console.log('FAIL voice.js 没有挂上 window.__columbinaVoice' + (loadErr ? '：' + loadErr.message : ''));
-  process.exit(1);
-}
+  function panelHtml(section) {
+    cvBody._html = '';
+    api.openSettings(section);
+    return cvBody._html;
+  }
 
-function panelHtml(section) {
-  cvBody._html = '';
-  api.openSettings(section);
-  return cvBody._html;
+  return {
+    api, panelHtml, makeEl, store, created, audioSources, cvBody, themeButton, card, head,
+    documentEvents, windowEvents, immediateTimers, doc, win, ctx,
+  };
 }
+const {
+  api, panelHtml, makeEl, store, created, audioSources, cvBody, themeButton, card, head,
+  documentEvents, windowEvents, immediateTimers, doc,
+} = createPage();
 
 const checks = [];
 const beforePanel = (documentEvents._on.visibilitychange || []).length;
@@ -379,14 +383,45 @@ api.setLang('panel', 'zh');
 const previewOrder = (html) => Array.from(html.matchAll(/data-act="line-preview" data-idx="(\d+)"/g), (match) => match[1]);
 const checkedLines = (html) => Array.from(html.matchAll(/data-act="line" data-idx="(\d+)" checked/g), (match) => match[1]);
 checks.push(['桌面面板依照展示顺序排列，保留试听的原索引', previewOrder(panelHtml('lines')).join(',') === '0,2,1']);
-const settingsScript = created.find((el) => el.tagName === 'SCRIPT' && el.src?.startsWith('./voice/voice-settings.js?'));
-function syncedSelection(lines) {
-  win.__COLUMBINA_VOICE_SETTINGS = { lines, intervalSec: 120 };
-  settingsScript.onload();
-  return checkedLines(panelHtml('lines')).join(',');
+function loadDefaults(page, run = () => vm.runInContext(settingsSource, page.ctx)) {
+  const script = page.created.find(el => el.tagName === 'SCRIPT' && el.src?.startsWith('./voice/voice-settings.js?'));
+  page.doc.currentScript = script;
+  run();
+  page.doc.currentScript = null;
+  script.onload();
 }
-checks.push(['桌面宿主同步区分全不选、明确白名单和全选',
+function syncedSelection(lines) {
+  const page = createPage();
+  loadDefaults(page, () => { page.win.__COLUMBINA_VOICE_SETTINGS = { lines, intervalSec: 120 }; });
+  return checkedLines(page.panelHtml('lines')).join(',');
+}
+checks.push(['桌面默认设置区分全不选、明确白名单和全选',
   syncedSelection([]) === '' && syncedSelection([1]) === '1' && syncedSelection(null) === '0,2,1']);
+
+const fresh = createPage();
+loadDefaults(fresh);
+checks.push(['完整启动读取随包默认脚本', fresh.api.state().settings.settingsAt === fresh.win.__COLUMBINA_VOICE_SETTINGS.at]);
+const delayed = createPage();
+delayed.panelHtml('voice');
+delayed.created.find(el => el.id === 'columbina-voice-panel').fire('click', { target: fakeButton('enabled') });
+delayed.api.setLang('voice', 'ja');
+loadDefaults(delayed, () => {
+  vm.runInContext(settingsSource, delayed.ctx);
+  delayed.win.__COLUMBINA_VOICE_SETTINGS.at = '2000-01-01T00:00:00.000Z';
+});
+checks.push(['读取期间从面板关闭原声和改语言，迟到的旧默认值不覆盖', !delayed.api.enabled &&
+  delayed.api.lang.voice === 'ja' && delayed.api.nextInMs === 0]);
+
+for (const [at, expected] of [['2026-12-20', false], ['2026-12-25', true], ['2026-12-30', true], [undefined, true]]) {
+  const saved = createPage({ at: '2026-12-25', enabled: false, menuLang: 'ja', lines: [], intervalSec: 120 });
+  loadDefaults(saved, () => {
+    saved.win.__COLUMBINA_VOICE_SETTINGS = { at, enabled: true, menuLang: 'en', lines: [1], intervalSec: 240 };
+  });
+  checks.push(['默认时间 ' + (at || '缺省') + ' 与已有本地偏好沿用原优先级',
+    saved.api.enabled === expected && saved.api.lang.menu === (expected ? 'en' : 'ja') &&
+    saved.api.state().settings.intervalSec === (expected ? 180 : 120) &&
+    checkedLines(saved.panelHtml('lines')).join(',') === (expected ? '1' : '')]);
+}
 
 async function checkLineSearch() {
   const search = doc.getElementById('cv-line-search');

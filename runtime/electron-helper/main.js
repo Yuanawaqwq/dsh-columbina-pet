@@ -52,7 +52,7 @@ const { readFileSync, writeFileSync } = require('node:fs');
 const fsPromises = require('node:fs/promises');
 const { createCallbackBridge, handleBridgeRequest } = require('./bridge-request.js');
 // 点击穿透兜底通道的纯判定（不依赖 Electron 的 forward 鼠标钩子；见文件头注释）
-const { decideWindowIgnore, pointerZone } = require('./pointer-target.js');
+const { decideWindowIgnore, pointerZone, bodyRect, POINTER_POLL_MS } = require('./pointer-target.js');
 // 置顶看门狗：WS_EX_TOPMOST 只是样式位，不等于窗口真的在置顶带（见 topmost-watchdog.js 头部）
 const {
   TOPMOST_WATCHDOG_TICK_MS,
@@ -98,6 +98,8 @@ const DPI_MARK = 'dsh-pet-primary-scale:';
 // 两条路都只经 exitForDeadHost()，且只退一次。
 let hostGone = false;
 let tray = null;
+const pointerWindows = new Map();
+let pointerTimer;
 /** 宿主没了 → 立刻退出。这里**不能**再打日志：管道已经断了，写只会再踩一次同一个错误 */
 function exitForDeadHost() {
   if (hostGone) return;
@@ -311,21 +313,467 @@ const winMargins = new Map();
  */
 const petStates = new Map();
 
-/** 把当前全量宠物状态广播给所有窗口（碰撞检测的共享站场） */
-function broadcastPetStates() {
-  const states = {};
-  for (const [pid, s] of petStates) {
-    states[pid] = { x: s.x, y: s.y, vx: s.vx, vy: s.vy, size: s.size, bottomPad: s.bottomPad };
-  }
-  for (const win of windows.values()) {
-    if (!win.isDestroyed()) win.webContents.send('pet:flight-states', states);
+// 两窗可能同时依据旧速度计算出冲量。每对活窗在身体分开前只接纳第一组，
+// 不设时间锁。以窗实例为键，换同名窗口不会继承上次的接触。
+const contacts = new Map();
+function touching(a, b) {
+  const one = petStates.get(windowPetIds.get(a));
+  const two = petStates.get(windowPetIds.get(b));
+  if (!one || !two || one.size <= 0 || two.size <= 0) return false;
+  const x = bodyRect(one.x, one.y, one.size, one.bottomPad);
+  const y = bodyRect(two.x, two.y, two.size, two.bottomPad);
+  return x.left < y.right && x.right > y.left && x.top < y.bottom && x.bottom > y.top;
+}
+
+function trackContact(a, b) {
+  if (!contacts.has(a)) contacts.set(a, new Set());
+  contacts.get(a).add(b);
+}
+
+// 即使只是一方先松开，另一窗口的预载也必须能立即开始下一次碰撞。
+function endContact(win, peerId) {
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed?.()) return;
+  try {
+    win.webContents.send('pet:contact-end', peerId);
+  } catch (error) {
+    // 窗口退出时对端可能已失效，仍须清完其余接触和窗口登记。
+    console.error('[dsh-pet-desktop-helper] contact-end send failed: ' + String(error));
   }
 }
 
-/** 记录/更新一只宠物的状态并广播 */
+function releaseContacts(win, all = false) {
+  const peers = contacts.get(win);
+  if (!peers) return;
+  for (const other of peers) {
+    if (!all && touching(win, other)) continue;
+    peers.delete(other);
+    const back = contacts.get(other);
+    back.delete(win);
+    if (!back.size) contacts.delete(other);
+    if (!all) endContact(win, windowPetIds.get(other));
+    endContact(other, windowPetIds.get(win));
+  }
+  if (!peers.size) contacts.delete(win);
+}
+
+/** win → petId：只对仍在 windows 表里、且 owner 没被新窗顶替的窗口有效（见 registerPetWindow / petForSender） */
+const windowPetIds = new WeakMap();
+
+/** 登记宠物窗口的唯一入口：同一 petId 的新窗顶替旧窗后，旧窗的 sender 立即失效（windows.get(id) !== win） */
+function registerPetWindow(petId, win) {
+  const old = windows.get(petId);
+  if (old && old !== win) {
+    setPointerVisible(old, false);
+    releaseContacts(old, true);
+    petStates.delete(petId);
+  }
+  windows.set(petId, win);
+  windowPetIds.set(win, petId);
+}
+
+/**
+ * 所有渲染端输入的唯一身份查询：sender → petId。
+ * 不是本进程登记窗口、已销毁、或已被同 petId 的新窗顶替的旧窗一律返回 undefined。
+ */
+function petForSender(sender) {
+  const win = BrowserWindow.fromWebContents(sender);
+  if (!win || win.isDestroyed()) return undefined;
+  const petId = windowPetIds.get(win);
+  if (!petId || windows.get(petId) !== win) return undefined;
+  return petId;
+}
+
+// ---------- B3：显示位置热更新握手（desktop-ready / desktop-display / desktop-applied） ----------
+//
+// 仅宿主经 IPC 通道拉起的助手参与（process.connected）。手动 start-desktop、纯 HTTP 流程与
+// DPI 探测子进程不宣告、也不接受热更新。所有「资格」都只属于当前这一个进程实例：
+// 托盘建好 + 每个配置窗口都由该窗当前页面完成绑定后才宣告 desktop-ready（只发一次）；
+// 之后任何窗口丢失/销毁/导航都会永久撤销资格，宿主必须换一个新 child 走冷恢复。
+const HOST_IPC = process.connected === true && !DPI_PROBE;
+/** 等渲染窗确认的最长时间：到点按 apply-timeout 否定，该 seq 不能再被后续到达的 ok 凑齐。 */
+const DISPLAY_APPLY_TIMEOUT_MS = 4000;
+
+/** 已进入退出流程（before-quit 之后）：不再建/重建菜单、不再发宿主消息。 */
+let quitting = false;
+/** petId → { win }：该窗口「当前页面」完成了绑定并报告就绪（每个 petId 只认当时的 owner 窗口）。 */
+const rendererBindings = new Map();
+let desktopReadySent = false;
+/** 首个 desktop-ready 发出后若窗口丢失/导航，这里记下原因；之后永不再宣告、热更新一律 not-ready。 */
+let desktopPoisonedReason = '';
+/** 同一时刻只允许一份在途确认：{ seq, pets:[{id,display}], expected:Set, winById:Map, done:Set, timer } */
+let displayPending = null;
+let lastDisplaySeqHandled = -1;
+
+function hasHostLink() {
+  return process.connected === true && typeof process.send === 'function';
+}
+
+function hostLinkUsable() {
+  return HOST_IPC && !hostGone && !quitting && hasHostLink();
+}
+
+/** 子 → 父消息的唯一出口：管道已断/正在退出时静默丢弃，绝不把退出流程拖进异常。 */
+function sendHostEvent(message) {
+  if (!hostLinkUsable()) return false;
+  try {
+    process.send(message);
+    return true;
+  } catch (e) {
+    console.error('[dsh-pet-desktop-helper] host message failed: ' + (message && message.type) + ' ' + String(e && e.message ? e.message : e));
+    return false;
+  }
+}
+
+function isDesktopOrBoth(display) {
+  return display === 'desktop' || display === 'both';
+}
+
+/** 只认仍登记在 windows 里、未销毁、且当前页面已绑定的那个窗口。 */
+function boundWindowFor(petId) {
+  const win = windows.get(petId);
+  if (!win || win.isDestroyed()) return null;
+  const binding = rendererBindings.get(petId);
+  if (!binding || binding.win !== win) return null;
+  return win;
+}
+
+function configuredDesktopIds() {
+  return petsFromEnv().map((pet) => pet.id);
+}
+
+/** 全部条件齐备才宣告一次：托盘已按配置建好、窗口顺序与全体名单一致、每个当前页面都已绑定。 */
+function tryAnnounceDesktopReady() {
+  if (!HOST_IPC || desktopReadySent || desktopPoisonedReason || !hostLinkUsable()) return false;
+  if (!trayReady || !Array.isArray(trayPets) || trayPets.length === 0) return false;
+  const order = configuredDesktopIds();
+  // 配置里同一 id 出现多次时无法一一对应窗口，绝不宣告（保守）。
+  if (new Set(order).size !== order.length) return false;
+  if (windows.size !== order.length) return false;
+  const winList = [];
+  for (const id of order) {
+    const win = boundWindowFor(id);
+    if (!win) return false;
+    let bounds;
+    try {
+      bounds = win.getContentBounds();
+    } catch {
+      return false;
+    }
+    const width = Math.round(Number(bounds && bounds.width));
+    const height = Math.round(Number(bounds && bounds.height));
+    if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) return false;
+    // 实际窗口还包含边距、屏幕缩放和面板，另报渲染端绑定的角色逻辑尺寸。
+    winList.push({ id, petId: id, size: rendererBindings.get(id).size, width, height });
+  }
+  // 托盘含全体宠物（web/none 也在内）；桌面窗口名单必须恰好是托盘里 desktop/both 的那部分，
+  // 且相对顺序一致（宿主按同一份成品配置生成 target.menu 与窗口列表）。
+  const visibleTrayIds = trayPets.filter((pet) => isDesktopOrBoth(pet.display)).map((pet) => pet.id);
+  if (visibleTrayIds.length !== order.length || visibleTrayIds.some((id, i) => id !== order[i])) return false;
+  desktopReadySent = true;
+  lastDisplaySeqHandled = -1;
+  const sent = sendHostEvent({
+    type: 'desktop-ready',
+    version: 1,
+    seq: 0,
+    windows: winList,
+    tray: trayPets.map((pet) => ({ id: pet.id, name: pet.name, display: pet.display })),
+  });
+  if (!sent) {
+    desktopReadySent = false;
+    return false;
+  }
+  return true;
+}
+
+function rejectDisplay(seq, reason) {
+  sendHostEvent({
+    type: 'desktop-applied',
+    version: 1,
+    seq: Number.isInteger(seq) && seq >= 0 ? seq : -1,
+    ok: false,
+    reason,
+  });
+}
+
+function failDisplayPending(pending, reason) {
+  if (!pending || displayPending !== pending) return;
+  displayPending = null;
+  if (pending.timer) clearTimeout(pending.timer);
+  sendHostEvent({ type: 'desktop-applied', version: 1, seq: pending.seq, ok: false, reason });
+}
+
+/**
+ * 窗口丢失/销毁/导航：撤掉该窗当前页面的绑定；有在途确认以首因否定（该 seq 作废，迟到 ok 无效）；
+ * 已宣告过 ready 的实例从此永久失格。被同 petId 新窗顶替的旧窗事件不会误伤新窗。
+ */
+function noteDesktopWindowGone(win, reason) {
+  const petId = win ? windowPetIds.get(win) : undefined;
+  if (!petId) return;
+  if (windows.get(petId) !== win) return;
+  rendererBindings.delete(petId);
+  if (displayPending && displayPending.expected.has(petId)) failDisplayPending(displayPending, reason);
+  if (desktopReadySent && !desktopPoisonedReason) desktopPoisonedReason = reason;
+}
+
+function handleDesktopDisplay(message) {
+  if (!HOST_IPC || quitting || hostGone) return;
+  const seq = Number.isInteger(message && message.seq) && message.seq >= 0 ? message.seq : -1;
+  if (message.version !== 1) return rejectDisplay(seq, 'unsupported-version');
+  if (seq < 0) return rejectDisplay(-1, 'bad-seq');
+  if (displayPending) return rejectDisplay(seq, 'busy');
+  if (!desktopReadySent || desktopPoisonedReason) return rejectDisplay(seq, 'not-ready');
+  if (seq <= lastDisplaySeqHandled) return rejectDisplay(seq, 'stale-seq');
+  const pets = message.pets;
+  if (!Array.isArray(pets)) return rejectDisplay(seq, 'bad-message');
+  const seen = new Set();
+  for (const item of pets) {
+    if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !item.id) return rejectDisplay(seq, 'bad-message');
+    if (!DISPLAY_CHOICE_VALUES.includes(item.display)) return rejectDisplay(seq, 'bad-display');
+    if (seen.has(item.id)) return rejectDisplay(seq, 'bad-message');
+    seen.add(item.id);
+  }
+  const order = configuredDesktopIds();
+  if (!trayReady || !Array.isArray(trayPets)) return rejectDisplay(seq, 'not-ready');
+  // 父进程发来的必须是全体配置名单的完整有序序列（缺项、多出、乱序全拒绝）；
+  // 窗口名单只是其中 desktop/both 的那部分。
+  if (pets.length !== trayPets.length || pets.some((item, i) => item.id !== trayPets[i].id)) return rejectDisplay(seq, 'pet-order');
+  const prevById = new Map(trayPets.map((pet) => [pet.id, pet]));
+  // 桌面可见集合与顺序不允许经热更新改变（需要窗口增减的切换由宿主冷替换）。
+  const prevVisible = trayPets.filter((pet) => isDesktopOrBoth(pet.display)).map((pet) => pet.id);
+  const nextVisible = pets.filter((pet) => isDesktopOrBoth(pet.display)).map((pet) => pet.id);
+  if (prevVisible.length !== nextVisible.length || prevVisible.some((id, i) => id !== nextVisible[i])) {
+    return rejectDisplay(seq, 'window-set-changed');
+  }
+  // 每项变更只能发生在 desktop 与 both 之间（web/none 的进出一律不归热更新管）。
+  for (const item of pets) {
+    const prev = prevById.get(item.id);
+    if (item.display !== prev.display && !(isDesktopOrBoth(prev.display) && isDesktopOrBoth(item.display))) {
+      return rejectDisplay(seq, 'display-set-change');
+    }
+  }
+  if (windows.size !== order.length) return rejectDisplay(seq, 'window-missing');
+  const winById = new Map();
+  for (const id of order) {
+    const win = boundWindowFor(id);
+    if (!win) return rejectDisplay(seq, 'window-missing');
+    winById.set(id, win);
+  }
+  lastDisplaySeqHandled = seq;
+  const pending = {
+    seq,
+    pets: pets.map((item) => ({ id: item.id, display: item.display })),
+    expected: new Set(order),
+    winById,
+    done: new Set(),
+    timer: null,
+  };
+  displayPending = pending;
+  pending.timer = setTimeout(() => {
+    if (displayPending === pending) failDisplayPending(pending, 'apply-timeout');
+  }, DISPLAY_APPLY_TIMEOUT_MS);
+  pending.timer.unref?.();
+  for (const id of order) {
+    const win = winById.get(id);
+    if (!win || win.isDestroyed() || boundWindowFor(id) !== win) {
+      failDisplayPending(pending, 'window-lost');
+      return;
+    }
+    try {
+      win.webContents.send('pet:display-update', { version: 1, seq, pets: pending.pets });
+    } catch {
+      failDisplayPending(pending, 'window-lost');
+      return;
+    }
+    // send 期间同步触发 closed/navigation 钩子时 pending 已被否定：立即停手。
+    if (displayPending !== pending) return;
+  }
+}
+
+function completeDisplayPending(pending) {
+  if (displayPending !== pending) return;
+  for (const id of pending.expected) {
+    if (boundWindowFor(id) !== pending.winById.get(id)) {
+      failDisplayPending(pending, 'window-lost');
+      return;
+    }
+  }
+  if (!tray || quitting || hostGone) {
+    failDisplayPending(pending, 'tray-failed');
+    return;
+  }
+  const prevPets = trayPets;
+  const nameById = new Map(prevPets.map((pet) => [pet.id, pet.name]));
+  const nextPets = pending.pets.map((item) => ({ id: item.id, name: nameById.get(item.id) ?? '', display: item.display }));
+  trayPets = nextPets;
+  trayGen += 1;
+  let applied = false;
+  try {
+    applied = applyTrayMenu();
+  } catch (e) {
+    console.error('[dsh-pet-desktop-helper] tray rebuild failed: ' + String(e && e.message ? e.message : e));
+  }
+  if (!applied) {
+    // 托盘没按新状态重建成功：回滚已应用状态，尽量把菜单恢复成旧勾选，再否定。
+    trayPets = prevPets;
+    trayGen += 1;
+    if (!quitting && !hostGone && tray) {
+      try {
+        applyTrayMenu();
+      } catch {
+        /* 已是失败路径：保留首因 tray-failed */
+      }
+    }
+    failDisplayPending(pending, 'tray-failed');
+    return;
+  }
+  displayPending = null;
+  if (pending.timer) clearTimeout(pending.timer);
+  sendHostEvent({ type: 'desktop-applied', version: 1, seq: pending.seq, ok: true });
+}
+
+function handleDisplayBound(event, message) {
+  if (!HOST_IPC || quitting || hostGone) return;
+  if (desktopReadySent || desktopPoisonedReason) return; // 宣告过/已失格：重绑不改变资格
+  const petId = petForSender(event.sender);
+  if (!petId) return;
+  if (!message || typeof message !== 'object' || message.petId !== petId) return;
+  // 无效首报不能占用绑定。有效数值是否符合启动目标仍由宿主核对。
+  if (!Number.isFinite(message.size) || message.size <= 0) return;
+  const win = windows.get(petId);
+  if (!win || win.isDestroyed()) return;
+  const prev = rendererBindings.get(petId);
+  if (prev && prev.win === win) return; // 幂等：同一页面重复上报不再触发宣告
+  rendererBindings.set(petId, { win, size: message.size });
+  tryAnnounceDesktopReady();
+}
+
+function handleDisplayApplied(event, message) {
+  if (!HOST_IPC || quitting || hostGone) return;
+  const petId = petForSender(event.sender);
+  if (!petId) return; // 已销毁/被顶替/非本进程窗口：不计数
+  const pending = displayPending;
+  if (!pending || !message || typeof message !== 'object') return;
+  if (message.seq !== pending.seq) return; // 重复、晚到或别的 seq：不改变结果
+  if (message.petId !== petId) {
+    failDisplayPending(pending, 'identity-mismatch');
+    return;
+  }
+  if (!pending.expected.has(petId) || pending.winById.get(petId) !== windows.get(petId)) return;
+  if (rendererBindings.get(petId)?.win !== windows.get(petId)) {
+    failDisplayPending(pending, 'window-lost');
+    return;
+  }
+  if (pending.done.has(petId)) return; // 每窗只计一次：重复的肯定/否定都不再改变结果
+  if (message.ok === true) {
+    pending.done.add(petId);
+    if (pending.done.size === pending.expected.size) completeDisplayPending(pending);
+    return;
+  }
+  if (message.ok === false) failDisplayPending(pending, 'renderer-rejected');
+}
+
+/** 宿主 → 子进程的全部消息入口：保留 quit / bridge-failed，其余 desktop-* 走热更新，未知类型一律拒绝。 */
+function handleHostMessage(message) {
+  if (message?.type === 'quit') {
+    app.quit();
+    return;
+  }
+  if (message?.type === 'bridge-failed') {
+    bridge.failed(message.id);
+    return;
+  }
+  if (!HOST_IPC) return;
+  if (message && typeof message === 'object' && message.type === 'desktop-display') {
+    handleDesktopDisplay(message);
+    return;
+  }
+  const seq = message && Number.isInteger(message.seq) && message.seq >= 0 ? message.seq : -1;
+  const reason = message && typeof message === 'object' && typeof message.type === 'string' ? 'unsupported-type' : 'bad-message';
+  sendHostEvent({ type: 'desktop-applied', version: 1, seq, ok: false, reason });
+}
+
+/**
+ * 收集当前登记且仍存活的宠物快照（碰撞检测的共享站场）。
+ * exceptId 用于清场/就绪单播时剔除接收者自己的条目：2→1 关掉 B 后 A 收到的就是空对象 `{}`。
+ * 空对象是有效消息（清场），与「没有可发的东西」无关，调用方不得用真值判断跳过。
+ */
+function snapshotPetStates(exceptId) {
+  const states = {};
+  for (const [pid, win] of windows) {
+    if (pid === exceptId) continue;
+    if (!win || win.isDestroyed() || windowPetIds.get(win) !== pid) continue;
+    const s = petStates.get(pid);
+    if (!s) continue;
+    states[pid] = { x: s.x, y: s.y, vx: s.vx, vy: s.vy, size: s.size, bottomPad: s.bottomPad };
+  }
+  return states;
+}
+
+/** 单窗投递一份快照；接收方在检查后、发送时销毁/抛错只记日志，不能拖累其它窗 */
+function sendStatesTo(win, states) {
+  if (!win || win.isDestroyed()) return false;
+  try {
+    win.webContents.send('pet:flight-states', states);
+    return true;
+  } catch (error) {
+    console.error(
+      '[dsh-pet-desktop-helper] flight-states send failed: ' + String(error && error.message ? error.message : error),
+    );
+    return false;
+  }
+}
+
+/**
+ * 把当前全量宠物状态广播给所有窗口（碰撞检测的共享站场）。
+ * omitSelf=false：普通更新，保持全量快照（含源窗口回声，本轮不省）；
+ * omitSelf=true：关窗清场，逐窗剔除自己，2→1 时剩者也会收到一次 `{}`。
+ */
+function broadcastPetStates(omitSelf = false) {
+  if (!omitSelf) {
+    const states = snapshotPetStates();
+    for (const win of windows.values()) sendStatesTo(win, states);
+    return;
+  }
+  for (const [pid, win] of windows) {
+    if (!win || win.isDestroyed() || windowPetIds.get(win) !== pid) continue;
+    sendStatesTo(win, snapshotPetStates(pid));
+  }
+}
+
+/** 碰撞站场状态的六个字段（x/y 是包围盒左上角，vx/vy 速度，size/bottomPad 身体盒参数） */
+const FLIGHT_STATE_KEYS = ['x', 'y', 'vx', 'vy', 'size', 'bottomPad'];
+const EMPTY_FLIGHT_STATE = Object.freeze({ x: 0, y: 0, vx: 0, vy: 0, size: 0, bottomPad: 0 });
+
+/** 统一值逐项比较：两边六个字段都是有限数且一一相等才算同值（不取整：亚像素位置/速度/档位都要保真） */
+function sameFlightState(prev, next) {
+  if (!prev || !next) return false;
+  for (const key of FLIGHT_STATE_KEYS) {
+    if (!Number.isFinite(prev[key]) || !Number.isFinite(next[key]) || prev[key] !== next[key]) return false;
+  }
+  return true;
+}
+
+/**
+ * 记录/更新一只宠物的状态并广播。
+ * 只有统一值真变化才写快照并走普通广播（首次无旧值必写）；相同输入不建快照、不发送。
+ * 两个调用点（pet:set-bounds / pet:report-flight）都传齐六个有限数字段，这里直接保存调用方新建的对象
+ * （不再每帧 Object.assign 复制）；将来若有只给 partial 的调用方，按旧值归一化成完整六字段后再比较。
+ * 单窗时普通广播没有接收者：先写 petStates 再跳过广播。关窗清场/就绪重绑不经此函数，空对象也照发。
+ */
 function updatePetState(petId, partial) {
-  const prev = petStates.get(petId) || { x: 0, y: 0, vx: 0, vy: 0, size: 0, bottomPad: 0 };
-  petStates.set(petId, Object.assign({}, prev, partial));
+  const prev = petStates.get(petId);
+  let next = partial;
+  if (!partial || !FLIGHT_STATE_KEYS.every((key) => Number.isFinite(partial[key]))) {
+    const base = prev || EMPTY_FLIGHT_STATE;
+    next = {};
+    for (const key of FLIGHT_STATE_KEYS) {
+      next[key] = partial && Number.isFinite(partial[key]) ? partial[key] : base[key];
+    }
+  }
+  if (prev && sameFlightState(prev, next)) return;
+  petStates.set(petId, next);
+  if (contacts.size) releaseContacts(windows.get(petId));
+  if (windows.size < 2) return;
   broadcastPetStates();
 }
 
@@ -342,8 +790,6 @@ function setWindowIgnore(win, ignore) {
   windowIgnore.set(win.id, ignore);
 }
 
-/** 兜底通道的光标轮询间隔（ms，与 issue #55 报告者实测值一致） */
-const POINTER_POLL_MS = 60;
 /** 冒烟期间暂停兜底轮询：它按**真实光标**翻转 windowIgnore，会干扰冒烟对渲染端通道的断言 */
 let pointerFallbackPaused = false;
 
@@ -362,8 +808,71 @@ const inputBusy = new Map();
 /** 新渲染端把菜单/聊天框局部矩形单独上报，避免忙碌态下整窗透明余量吞点击。 */
 const inputRegions = new Map();
 
-/** 每窗口「光标停在余量区且非 busy」的连续时长（ms）：到点由兜底通道强制恢复穿透 */
-const offBodyMs = new Map();
+// [#55] 系统鼠标钩子失效时仍可交互。同一拍只读一次光标，位置、输入租约与余量停留各窗独立。
+function stopPointerPolling() {
+  clearInterval(pointerTimer);
+  pointerTimer = undefined;
+  pointerWindows.clear();
+}
+
+function setPointerVisible(win, visible) {
+  if (!visible || quitting || hostGone || windows.get(windowPetIds.get(win)) !== win) {
+    if (pointerWindows.delete(win) && !pointerWindows.size) stopPointerPolling();
+    return;
+  }
+  if (pointerWindows.has(win)) return; // 重复 show / did-finish-load 不重置计时
+  pointerWindows.set(win, { lastAt: performance.now(), offBodyMs: 0 });
+  pointerTimer ??= setInterval(pollVisiblePointers, POINTER_POLL_MS);
+}
+
+function pollVisiblePointers() {
+  if (quitting || hostGone || pointerFallbackPaused) return;
+  const now = performance.now();
+  let point;
+  for (const [win, state] of pointerWindows) {
+    if (state.lastAt >= now) continue; // 原生调用中同步加入的窗口从下一拍开始
+    if (win.isDestroyed() || windows.get(windowPetIds.get(win)) !== win) {
+      setPointerVisible(win, false);
+      continue;
+    }
+    let bounds;
+    try {
+      bounds = win.getBounds();
+    } catch {
+      continue; // 一窗暂不可读，不影响其他窗口
+    }
+    if (!bounds || bounds.width < 8 || bounds.height < 8) continue; // 首帧尺寸还没落定
+    if (!point) {
+      try {
+        point = screen.getCursorScreenPoint();
+        if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) return;
+      } catch {
+        return; // 本轮无坐标，下一轮重试，绝不沿用旧值
+      }
+    }
+    if (pointerWindows.get(win) !== state) continue; // 取样中可能关窗或被同 ID 新窗顶替
+    pollWindowPointer(win, state, bounds, point, now);
+  }
+}
+
+function pollWindowPointer(win, state, bounds, point, now) {
+  const ignoring = windowIgnore.get(win.id) !== false;
+  const busy = inputBusy.get(win.id) === true;
+  const margins = winMargins.get(win.id);
+  const zone = pointerZone(bounds, point, margins);
+  // 错峰加入可能只过了 1 ms，不能记满一拍；休眠或冒烟暂停后也最多累加一拍。
+  const elapsed = Math.min(POINTER_POLL_MS, now - state.lastAt);
+  state.lastAt = now;
+  state.offBodyMs = !busy && zone === 'margin' ? state.offBodyMs + elapsed : 0;
+  const next = decideWindowIgnore(bounds, point, ignoring, busy, state.offBodyMs, inputRegions.get(win.id), margins, zone);
+  if (next !== ignoring) {
+    try {
+      setWindowIgnore(win, next);
+    } catch {
+      // 原生翻转失败时镜像不变，下一拍按实时状态再判。
+    }
+  }
+}
 
 /**
  * 桌面宠物列表（[{id,size}]）：宿主经 DSH_PET_PETS 透传（每只宠物一个窗口）。
@@ -455,17 +964,14 @@ function createPetWindows() {
     win.webContents.setBackgroundThrottling(false);
     // 后台仍在渲染时，最小化也可能保持 document.hidden === false。
     // 每个窗口只通知自己的页面。重载后补发快照，避免漏掉早于脚本注册的 show。
-    let pointerTimer;
     function reportVisibility() {
-      if (win.isDestroyed()) return;
+      if (win.isDestroyed() || quitting || hostGone) return;
       const visible = win.isVisible() && !win.isMinimized();
-      win.webContents.send('pet:window-visible', visible);
-      if (visible) {
-        pointerTimer ??= setInterval(pollPointer, POINTER_POLL_MS);
-      } else {
-        clearInterval(pointerTimer);
-        pointerTimer = undefined;
-        offBodyMs.delete(win.id);
+      setPointerVisible(win, visible);
+      try {
+        win.webContents.send('pet:window-visible', visible);
+      } catch {
+        // 页面卸载时发送可能失败。主进程按窗口可见性收放轮询，重载完成后再补快照。
       }
     }
     for (const event of ['show', 'restore', 'hide', 'minimize']) win.on(event, reportVisibility);
@@ -478,6 +984,12 @@ function createPetWindows() {
     });
     // 屏蔽 Electron 默认右键菜单：右键菜单由渲染端统一自绘组件弹出（两端一致），绝无双菜单
     win.webContents.on('context-menu', (event) => event.preventDefault());
+    // B3：主框架导航（含 reload）即视为旧页面作废——撤绑定、否定在途确认、ready 后永久失格。
+    win.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => {
+      if (isMainFrame === false) return;
+      noteDesktopWindowGone(win, 'window-navigated');
+    });
+    win.webContents.once('destroyed', () => noteDesktopWindowGone(win, 'window-lost'));
     // 页面级缩放 = petScale()（渲染端 CONFIG.scale 的同一来源）：整窗内容统一放大，渲染端坐标系
     // 回到 CSS 像素——右键菜单/积分弹窗/聊天框等固定 px UI 随之恢复 DIP 观感，不再逐处补偿
     // （见 DESIGN.md §3.5；跨进程交换仍走物理像素，由渲染端 toScreen/toLocal 收口）。
@@ -503,28 +1015,6 @@ function createPetWindows() {
     win.webContents.once('did-finish-load', () => {
       setTimeout(showInitially, 400);
     });
-    // [#55 兜底交互] 上面的翻转链路只有「Electron forward 鼠标钩子 → 渲染端命中判定」一个入口，
-    // 该钩子在 Windows 上可能静默失效（回调超时被系统摘掉 / 被别的软件钩子干扰）→ 光标悬浮无反应、
-    // 拖不动、点击与右键全废。这里由主进程按**真实光标位置**独立判定，不依赖那条转发链路：
-    // 与 renderer 那条通道并存且判定区域一致（状态未变不翻转），转发正常的环境行为完全不变。
-    //
-    // 唯一不可自行决定的事：**渲染端正拿着鼠标输入时不得翻回穿透**（见 inputBusy）。
-    // 本进程无从判断这件事——光看光标位置与窗口位移分不清"拖拽跟手"和"漫游/抛掷"，所以由渲染端上报。
-    function pollPointer() {
-      if (pointerFallbackPaused || win.isDestroyed()) return;
-      const b = win.getBounds();
-      if (b.width < 8 || b.height < 8) return; // 尺寸还没落定（renderer 首帧上报前）
-      const ignoring = windowIgnore.get(win.id) !== false;
-      const busy = inputBusy.get(win.id) === true;
-      const point = screen.getCursorScreenPoint();
-      // 余量区停留计时：只在"非 busy 且在余量区"时累加，离开余量区即清零；busy 期间不累加。
-      const mg = winMargins.get(win.id);
-      const zone = pointerZone(b, point, mg);
-      const nextMs = !busy && zone === 'margin' ? (offBodyMs.get(win.id) ?? 0) + POINTER_POLL_MS : 0;
-      offBodyMs.set(win.id, nextMs);
-      const next = decideWindowIgnore(b, point, ignoring, busy, nextMs, inputRegions.get(win.id), mg);
-      if (next !== ignoring) setWindowIgnore(win, next);
-    }
     // [置顶看门狗] 建窗时那次 setAlwaysOnTop 之后再没人复查过：外部任何一次 z 序扰动都能让桌宠
     // 沉到普通窗下面——而 `WS_EX_TOPMOST` 位还在（点击穿透的读-改-写会把它写回来），于是
     // "是不是置顶"永远查得出 true、宠物却再也看不见，用户侧只能重启 helper 才回来。
@@ -553,15 +1043,24 @@ function createPetWindows() {
       win.setAlwaysOnTop(true, topmostLevel(process.platform));
     }, TOPMOST_WATCHDOG_TICK_MS);
     win.on('closed', () => {
-      clearInterval(pointerTimer);
+      // 必须先于 windows.delete：noteDesktopWindowGone 要靠 windows.get(petId)===win 判断 owner。
+      noteDesktopWindowGone(win, 'window-lost');
+      setPointerVisible(win, false);
       clearInterval(topmostTimer);
-      windows.delete(pet.id);
+      releaseContacts(win, true);
+      windowPetIds.delete(win);
+      // 只有 owner（windows 表里仍是这只窗）才删登记；被新窗顶替的旧窗迟到 close 不得误删新窗
+      if (windows.get(pet.id) === win) {
+        windows.delete(pet.id);
+        petStates.delete(pet.id);
+        // 清场走逐窗剔除自己：2→1 时剩下的那只必须立刻收到空对象，不能因为快照里还有它自己就跳过
+        broadcastPetStates(true);
+      }
       lastRequestedBounds.delete(win.id);
       winMargins.delete(win.id);
       windowIgnore.delete(win.id);
       inputBusy.delete(win.id);
       inputRegions.delete(win.id);
-      offBodyMs.delete(win.id);
     });
     win
       .loadFile('index.html', {
@@ -590,7 +1089,7 @@ function createPetWindows() {
         console.error(`[dsh-pet-desktop-helper] page load failed (${pet.id}):`, error);
         win.destroy();
       });
-    windows.set(pet.id, win);
+    registerPetWindow(pet.id, win);
   }
 }
 
@@ -609,10 +1108,7 @@ const bridgeRequest = bridge.request;
 
 // 仅宿主启动的助手有 IPC。回调已到达或已超时时，迟到的失败通知无效。
 if (process.connected && !DPI_PROBE) {
-  process.on('message', (message) => {
-    if (message?.type === 'quit') app.quit();
-    if (message?.type === 'bridge-failed') bridge.failed(message.id);
-  });
+  process.on('message', handleHostMessage);
   process.once('disconnect', exitForDeadHost);
 }
 
@@ -699,19 +1195,313 @@ const displayChoices = (lang) => {
   return DISPLAY_CHOICE_VALUES.map((value, index) => ({ value, label: table.labels[index] }));
 };
 
-/** 上一次建菜单用的语言与宠物快照：语言变了要原地重建，不必等下一次 syncTray。 */
+/** 上一次**已应用**的菜单语言与宠物快照（含全部宠物，不只是桌面可见的）：语言变了原地重建，不必等 syncTray。 */
 let trayLang = null;
 let trayPets = [];
+let trayReady = false;
+/** 本地已应用状态（trayPets/trayLang 或托盘本身）每变一次 +1；异步旧返回凭它判断自己是否已过期。 */
+let trayGen = 0;
+let trayStartPromise = null;
+let trayClickBound = false;
 
-/** 写回某只宠物的 display：宿主写完配置会重启本进程，响应可能永远不回（同 sprite.js 的 setPetDisplay） */
-function traySetPetDisplay(id, display) {
-  hostRequest(
-    'POST',
-    PET_ROUTE + '/pet-display',
-    JSON.stringify({ id, display, source: 'tray' }),
-  ).catch((e) => {
-    console.error('[dsh-pet-desktop-helper] tray pet-display failed:', String(e && e.message ? e.message : e));
+/** 诊断快照串行写：单个在写任务 + 最新一份待写快照（旧快照被新快照覆盖，值在入队时已捕获）。 */
+let traySnapshotWriting = null;
+let traySnapshotQueued = null;
+
+/** 点击操作的单调 token：只有 token 仍是最新的请求才允许改托盘/通知宿主。 */
+let trayClickSeq = 0;
+/** 当前在途请求 { token, id, display, promise, resolve } */
+let trayActiveRequest = null;
+/** 最多排一个最新请求；更新的点击直接把它标成 superseded（它还没发过 POST）。 */
+let trayNextRequest = null;
+/** 被更新点击取代、但仍已成功写入宿主的请求：后续权威校对/成功方不得对外声称结果。 */
+let trayStaleSuccess = false;
+
+/** 成品聚合形状 { <条目>: <整份配置文档> }：所有条目全部宠物按文档顺序摊平（id/name/display 原样沿用）。 */
+function menuPetsFromConfig(merged) {
+  if (!merged || typeof merged !== 'object' || Array.isArray(merged)) return [];
+  return Object.values(merged)
+    .flatMap((conf) => (conf && Array.isArray(conf.pets) ? conf.pets : []))
+    .map((pet) => ({
+      id: String((pet && pet.id) || ''),
+      name: String((pet && pet.name) || '').trim(), // host 已保证 name 缺失时回落 id
+      display: String((pet && pet.display) || ''),
+    }))
+    .filter((pet) => pet.id);
+}
+
+function trayAlive() {
+  return !quitting && !hostGone && !!tray;
+}
+
+function trayAppliedPet(id) {
+  return Array.isArray(trayPets) ? trayPets.find((pet) => pet.id === id) : undefined;
+}
+
+function trayFailureLog(req, detail) {
+  console.error(
+    '[dsh-pet-desktop-helper] tray pet-display failed: token=' + req.token + ' id=' + req.id + ' ' + detail,
+  );
+}
+
+function trayPetsEqual(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (!x || !y || x.id !== y.id || x.name !== y.name || x.display !== y.display) return false;
+  }
+  return true;
+}
+
+/** 权威 GET 是否能「证明」本次点击的目标已落地：只有目标 id 变为请求值、其余每项与本地已应用状态一致。 */
+function trayConfigProvesTarget(configPets, appliedPets, req) {
+  if (!Array.isArray(configPets) || !Array.isArray(appliedPets) || configPets.length !== appliedPets.length) return false;
+  let targetSeen = false;
+  for (let i = 0; i < configPets.length; i++) {
+    const c = configPets[i];
+    const a = appliedPets[i];
+    if (!c || !a || c.id !== a.id || c.name !== a.name) return false;
+    if (c.id === req.id) {
+      if (c.display !== req.display) return false;
+      targetSeen = true;
+    } else if (c.display !== a.display) {
+      return false;
+    }
+  }
+  return targetSeen;
+}
+
+/** 失败/不确定后唯一允许的权威 GET 校对（不自动重发 POST）。 */
+async function readAuthoritativeTrayConfig() {
+  let resp;
+  try {
+    resp = await hostRequest('GET', PET_ROUTE + '/config');
+  } catch {
+    return { ok: false, reason: 'resync-failed' };
+  }
+  if (!resp || typeof resp.status !== 'number' || resp.status < 200 || resp.status >= 300) {
+    return { ok: false, reason: 'resync-failed' };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(resp.body || '');
+  } catch {
+    return { ok: false, reason: 'resync-invalid' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.ok === false) {
+    return { ok: false, reason: 'resync-invalid' };
+  }
+  const pets = menuPetsFromConfig(parsed);
+  if (!pets.length) return { ok: false, reason: 'resync-invalid' };
+  return { ok: true, pets };
+}
+
+/** 托盘已确认目标：若当前已应用托盘状态尚未体现，就请宿主走协调（desktop-display 或冷重启）。 */
+function reportTraySwitch(req) {
+  if (!trayAlive()) return;
+  const applied = trayAppliedPet(req.id);
+  if (applied && applied.display === req.display) return; // 宿主已确认到托盘，无需重复协调
+  sendHostEvent({ type: 'display-change', version: 1, id: req.id, display: req.display });
+}
+
+function reportTrayResyncFailed(req, reason) {
+  if (!trayAlive()) return;
+  sendHostEvent({ type: 'display-resync-failed', version: 1, id: req.id, display: req.display, reason });
+}
+
+/** 用最近已应用的 trayPets 重建菜单：纠正系统已勾错的 radio，也把托盘恢复成本地认定的事实。 */
+function correctTrayMenu() {
+  if (!trayAlive() || !trayReady) return;
+  try {
+    applyTrayMenu();
+  } catch (e) {
+    console.error('[dsh-pet-desktop-helper] tray menu correction failed:', String(e && e.message ? e.message : e));
+  }
+}
+
+function startNextTrayRequest() {
+  if (trayActiveRequest) return;
+  const next = trayNextRequest;
+  if (!next) return;
+  trayNextRequest = null;
+  if (!trayAlive() || !trayReady) {
+    next.resolve({ ok: false, skipped: true });
+    startNextTrayRequest();
+    return;
+  }
+  trayActiveRequest = next;
+  runTrayRequest(next);
+}
+
+async function runTrayRequest(req) {
+  let outcome = 'failure';
+  let failureDetail = '';
+  let ambiguous = false;
+  let parsed = null;
+  let resp = null;
+  try {
+    resp = await hostRequest(
+      'POST',
+      PET_ROUTE + '/pet-display',
+      JSON.stringify({ id: req.id, display: req.display, source: 'tray' }),
+    );
+  } catch {
+    ambiguous = true;
+    failureDetail = 'request-failed';
+  }
+  if (!ambiguous) {
+    if (!resp || typeof resp.status !== 'number' || !Number.isFinite(resp.status)) {
+      ambiguous = true;
+      failureDetail = 'bad-response';
+    } else if (resp.status < 200 || resp.status >= 300) {
+      failureDetail = 'http-' + resp.status;
+    } else {
+      let okJson = true;
+      try {
+        parsed = JSON.parse(resp.body || '');
+      } catch {
+        okJson = false;
+      }
+      if (!okJson || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        ambiguous = true;
+        failureDetail = 'unparsable';
+      } else if (parsed.ok === false) {
+        failureDetail = typeof parsed.reason === 'string' && parsed.reason ? parsed.reason : 'rejected';
+      } else {
+        const pets = menuPetsFromConfig(parsed);
+        const hit = pets.find((pet) => pet.id === req.id);
+        if (!hit) failureDetail = 'target-missing';
+        else if (hit.display !== req.display) failureDetail = 'value-mismatch';
+        else outcome = 'success';
+      }
+    }
+  }
+
+  // 已被更新点击取代：无论成功失败都不得再改托盘/通知宿主；只记下「旧写入可能已生效」供最新请求校对。
+  if (req.token !== trayClickSeq) {
+    if (outcome === 'success') trayStaleSuccess = true;
+    if (trayActiveRequest === req) trayActiveRequest = null;
+    trayFailureLog(req, 'superseded(' + outcome + (failureDetail ? ':' + failureDetail : '') + ')');
+    req.resolve({ ok: failureDetail === 'request-failed' ? false : outcome === 'success', superseded: true });
+    startNextTrayRequest();
+    return;
+  }
+
+  if (outcome === 'success') {
+    trayStaleSuccess = false;
+    if (trayActiveRequest === req) trayActiveRequest = null;
+    reportTraySwitch(req);
+    req.resolve({ ok: true });
+    startNextTrayRequest();
+    return;
+  }
+
+  // 失败、但请求可能已写入（响应断/不可解析/无状态）或此前有旧请求成功过：只做一次权威 GET 校对。
+  if (ambiguous || trayStaleSuccess) {
+    trayFailureLog(req, (ambiguous ? 'ambiguous:' : 'stale-write:') + failureDetail);
+    const res = await readAuthoritativeTrayConfig();
+    if (req.token !== trayClickSeq) {
+      // 校对期间又被更新的点击取代：本次结论作废，交给最新请求重新开始。
+      trayStaleSuccess = false;
+      if (trayActiveRequest === req) trayActiveRequest = null;
+      req.resolve({ ok: false, superseded: true });
+      startNextTrayRequest();
+      return;
+    }
+    trayStaleSuccess = false;
+    if (trayActiveRequest === req) trayActiveRequest = null;
+    if (res.ok) {
+      const appliedNow = Array.isArray(trayPets) ? trayPets : [];
+      const current = trayAppliedPet(req.id);
+      if (current && current.display === req.display && trayPetsEqual(res.pets, appliedNow)) {
+        // 并发的桌面确认已经把托盘/宿主都带到目标：无需再协调。
+        req.resolve({ ok: true, alreadyApplied: true });
+      } else if (trayPetsEqual(res.pets, appliedNow)) {
+        // 权威配置仍是旧状态：写入没有落地 → 纠正系统里可能已勾错的菜单，不上报宿主。
+        trayFailureLog(req, 'resync:not-landed(' + failureDetail + ')');
+        correctTrayMenu();
+        req.resolve({ ok: false, reason: failureDetail });
+      } else if (trayConfigProvesTarget(res.pets, appliedNow, req)) {
+        // 权威配置证明本次目标确已落地：按成功处理，请宿主协调显示。
+        req.resolve({ ok: true, verified: true });
+        reportTraySwitch(req);
+      } else {
+        // 配置漂移且无法证明就是本次目标：不自动重发 POST，请宿主走冷恢复。
+        trayFailureLog(req, 'resync:drift(' + res.reason + ')');
+        correctTrayMenu();
+        reportTrayResyncFailed(req, 'resync-drift');
+        req.resolve({ ok: false, reason: 'resync-drift' });
+      }
+    } else {
+      trayFailureLog(req, 'resync:' + res.reason + '(' + failureDetail + ')');
+      correctTrayMenu();
+      reportTrayResyncFailed(req, res.reason);
+      req.resolve({ ok: false, reason: res.reason });
+    }
+    startNextTrayRequest();
+    return;
+  }
+
+  // 明确失败（4xx/5xx 或合法 JSON 里的 ok:false）：只记录 token，纠正菜单，不上报宿主。
+  trayFailureLog(req, 'status=' + (resp && resp.status) + ' reason=' + failureDetail);
+  if (trayActiveRequest === req) trayActiveRequest = null;
+  correctTrayMenu();
+  req.resolve({ ok: false, reason: failureDetail });
+  startNextTrayRequest();
+}
+
+function startTrayRequest(req) {
+  trayActiveRequest = req;
+  runTrayRequest(req).catch((e) => {
+    // 兜底：内部异常也必须落定 promise、不卡死后续点击。
+    trayFailureLog(req, 'internal-error:' + String(e && e.message ? e.message : e));
+    if (trayActiveRequest === req) trayActiveRequest = null;
+    req.resolve({ ok: false, reason: 'internal-error' });
+    startNextTrayRequest();
   });
+}
+
+/**
+ * 写回某只宠物的 display（返回的 promise 只用于测试/内部等待，进度界面不展示）：
+ * 只有 2xx + 可解析 JSON + 非 ok:false + 合并结果里目标存在且值相符才算成功；始终保持来源 source:'tray'。
+ * 不相干的失败只记录本次 token，系统菜单由最近已应用的 trayPets 纠正；最新点击的失败可能已被旧请求写脏，
+ * 因此只允许一次带序号的权威 GET 校对，绝不自动重试 POST。
+ */
+function traySetPetDisplay(id, display) {
+  if (!trayAlive() || !trayReady) return Promise.resolve({ ok: false, skipped: true });
+  if (typeof id !== 'string' || !id || !trayAppliedPet(id)) return Promise.resolve({ ok: false, reason: 'unknown-pet' });
+  if (!DISPLAY_CHOICE_VALUES.includes(display)) return Promise.resolve({ ok: false, reason: 'bad-request' });
+  // 点击的目标正是在途请求：复用它（双击同一项不重复 POST）。若中间还排着另一个目标的点击，
+  // 这次点击就是最新意图——取消排队项，把在途请求提升为最新（换新 token），其返回后按最新处理。
+  if (
+    trayActiveRequest &&
+    trayActiveRequest.id === id &&
+    trayActiveRequest.display === display
+  ) {
+    if (trayNextRequest) {
+      const dropped = trayNextRequest;
+      trayNextRequest = null;
+      trayActiveRequest.token = ++trayClickSeq;
+      dropped.resolve({ ok: false, superseded: true });
+    }
+    return trayActiveRequest.promise;
+  }
+  if (trayNextRequest && trayNextRequest.id === id && trayNextRequest.display === display) {
+    return trayNextRequest.promise;
+  }
+  let resolveFn;
+  const promise = new Promise((resolve) => {
+    resolveFn = resolve;
+  });
+  const req = { token: ++trayClickSeq, id, display, promise, resolve: resolveFn };
+  if (trayActiveRequest || trayNextRequest) {
+    if (trayNextRequest) trayNextRequest.resolve({ ok: false, superseded: true });
+    trayNextRequest = req;
+    return promise;
+  }
+  startTrayRequest(req);
+  return promise;
 }
 
 /** 托盘图标：包内 logo 缩到 16×16（macOS 要模板图，否则深色菜单栏下看不见） */
@@ -733,20 +1523,58 @@ function trayIcon() {
  * 点一下就能送回来，这是托盘相对宠物右键菜单的增量）。勾 = 当前 display 含 desktop/both。
  */
 /** 托盘菜单没法远程打开：每次建完落一份快照，出问题时这里是唯一取证点。 */
-async function writeTraySnapshot() {
-  try {
-    const trayStateFile = path.join(app.getPath('userData'), 'tray-state.json');
-    const snapshot = { at: new Date().toISOString(), menuLang: trayLang, pets: trayPets, choices: displayChoices(trayLang) };
-    await fsPromises.mkdir(path.dirname(trayStateFile), { recursive: true });
-    await fsPromises.writeFile(trayStateFile, JSON.stringify(snapshot, null, 2), 'utf8');
-  } catch (e) {
-    console.error('[dsh-pet-desktop-helper] tray snapshot failed:', String(e && e.message ? e.message : e));
-  }
+async function persistTraySnapshot(snapshot) {
+  const trayStateFile = path.join(app.getPath('userData'), 'tray-state.json');
+  await fsPromises.mkdir(path.dirname(trayStateFile), { recursive: true });
+  await fsPromises.writeFile(trayStateFile, JSON.stringify(snapshot, null, 2), 'utf8');
 }
 
-/** 按当前 trayPets / trayLang 重建托盘菜单（建、换语言都走这里）。 */
+/** 在建菜单的当下同步捕获快照：之后无论 await 多久/状态怎么变，落盘的都必须是那一刻的值。 */
+function captureTraySnapshot() {
+  return {
+    at: new Date().toISOString(),
+    menuLang: trayLang,
+    pets: trayPets.map((pet) => ({ ...pet })),
+    choices: displayChoices(trayLang).map((choice) => ({ ...choice })),
+  };
+}
+
+/**
+ * 诊断快照单写队列：单个在写任务 + 只保留最新一份待写快照。
+ * 先入队后等待，所以两次写并发时落盘顺序与最新值都确定；某次失败只记日志，队列继续写后面的。
+ */
+function writeTraySnapshot() {
+  let snapshot;
+  try {
+    snapshot = captureTraySnapshot();
+  } catch (e) {
+    console.error('[dsh-pet-desktop-helper] tray snapshot failed:', String(e && e.message ? e.message : e));
+    return Promise.resolve();
+  }
+  traySnapshotQueued = snapshot;
+  if (!traySnapshotWriting) {
+    traySnapshotWriting = (async () => {
+      try {
+        while (traySnapshotQueued) {
+          const next = traySnapshotQueued;
+          traySnapshotQueued = null;
+          try {
+            await persistTraySnapshot(next);
+          } catch (e) {
+            console.error('[dsh-pet-desktop-helper] tray snapshot failed:', String(e && e.message ? e.message : e));
+          }
+        }
+      } finally {
+        traySnapshotWriting = null;
+      }
+    })();
+  }
+  return traySnapshotWriting;
+}
+
+/** 按当前已应用的 trayPets / trayLang 重建托盘菜单（建、换语言、纠错、采纳宿主确认都走这里）。 */
 function applyTrayMenu() {
-  if (!tray) return;
+  if (!tray) return false;
   const table = TRAY_I18N[trayLang] || TRAY_I18N[TRAY_LANG_FALLBACK];
   const choices = displayChoices(trayLang);
   tray.setToolTip(table.tooltip);
@@ -758,53 +1586,92 @@ function applyTrayMenu() {
           label: choice.label,
           type: 'radio',
           checked: pet.display === choice.value,
-          click: () => traySetPetDisplay(pet.id, choice.value),
+          click: () => {
+            void traySetPetDisplay(pet.id, choice.value);
+          },
         })),
       })),
     ),
   );
   void writeTraySnapshot();
+  return true;
 }
 
-/** 菜单语言是在渲染进程里改的，主进程没有事件可听——4s 看一次 prefs.json，变了就重建。 */
+/** 菜单语言是在渲染进程里改的，主进程没有事件可听——4s 看一次 prefs.json，变了就原地重建。 */
 function watchTrayLang() {
   setInterval(() => {
-    if (!tray) return;
+    if (!tray || quitting || hostGone) return;
     const lang = trayMenuLang();
     if (lang === trayLang) return;
+    const prevLang = trayLang;
     trayLang = lang;
-    applyTrayMenu();
+    trayGen += 1;
+    try {
+      applyTrayMenu();
+    } catch (e) {
+      trayLang = prevLang; // 重建失败：保持旧语言，下一拍再看（以当时有效语言为准）
+      console.error('[dsh-pet-desktop-helper] tray language rebuild failed:', String(e && e.message ? e.message : e));
+      return;
+    }
     console.error('[dsh-pet-desktop-helper] tray language -> ' + lang);
   }, 4000).unref?.();
 }
 
-async function startTray() {
+/** 一次托盘初始化/刷新：只建一次 Tray、只绑一次 click；初始 GET 全程持有发起时的本地更新序号。 */
+async function runStartTray() {
+  const startGen = trayGen;
+  let prevPets = trayPets;
+  let prevLang = trayLang;
   try {
     const resp = await hostRequest('GET', PET_ROUTE + '/config');
+    if (quitting || hostGone) return false;
+    if (!resp || typeof resp.status !== 'number' || resp.status < 200 || resp.status >= 300) {
+      throw new Error('config http ' + (resp && resp.status));
+    }
     const merged = JSON.parse(resp.body || '{}');
     // 成品聚合的形状是 { <条目>: <整份配置文档> }——**顶层键不是宠物**，宠物在各条目的
     // `pets` 数组里。与渲染端同一契约（renderer.js 的 loadConfig → S.flattenConfigPets，
-    // 规则源码见 src/shared/config.ts:26）。托盘只要 id/name/display，故不吹条目级字段。
+    // 规则源码见 src/shared/config.ts:26）。菜单只要 id/name/display，故不吹条目级字段。
     // 踩过的坑：把条目本身当宠物读 → name/display 恒为 undefined → 标题回落成 id（菜单只剩
     // 一个条目）、勾选恒为未选中、点击恒提交 desktop（现象就是「显示与不显示没区别」）。
-    const pets = Object.values(merged)
-      .flatMap((conf) => (conf && Array.isArray(conf.pets) ? conf.pets : []))
-      .map((pet) => ({
-        id: String((pet && pet.id) || ''),
-        name: String((pet && pet.name) || '').trim(), // host 已保证 name 缺失时回落 id
-        display: String((pet && pet.display) || ''),
-      }))
-      .filter((pet) => pet.id);
-    if (!pets.length) return; // 配置里没有任何宠物：没有可切换的对象，不建托盘
+    const pets = menuPetsFromConfig(merged);
+    // 初始 GET 在途期间已有新配置经宿主确认被应用：旧返回作废，不得覆盖。
+    if (trayGen !== startGen) return false;
+    if (!pets.length) return false; // 配置里没有任何宠物：没有可切换的对象，不建托盘
+    prevPets = trayPets;
+    prevLang = trayLang;
     trayPets = pets;
     trayLang = trayMenuLang();
+    trayGen += 1;
     if (!tray) tray = new Tray(trayIcon());
-    applyTrayMenu();
-    // Windows 上 setContextMenu 只接管右键，左键默认什么都不做（macOS 相反：左键即弹菜单）
-    if (TRAY_PLATFORM.leftClickPopsMenu) tray.on('click', () => tray.popUpContextMenu());
+    // Windows 上 setContextMenu 只接管右键，左键默认什么都不做（macOS 相反：左键即弹菜单）。
+    // click 只绑定一次（多次 startTray 也绝不重复绑）。
+    if (TRAY_PLATFORM.leftClickPopsMenu && !trayClickBound) {
+      trayClickBound = true;
+      tray.on('click', () => {
+        if (tray) tray.popUpContextMenu();
+      });
+    }
+    const applied = applyTrayMenu();
+    if (!applied) throw new Error('menu not applied');
+    trayReady = true;
+    tryAnnounceDesktopReady();
+    return true;
   } catch (e) {
+    // 初始化/刷新失败：回滚到此前已应用的状态（若有），保持未就绪/旧菜单，不向宿主宣告。
+    if (trayGen === startGen + 1) {
+      trayPets = prevPets;
+      trayLang = prevLang;
+      trayGen = startGen;
+    }
     console.error('[dsh-pet-desktop-helper] tray init failed:', String(e && e.message ? e.message : e));
+    return false;
   }
+}
+
+function startTray() {
+  if (!trayStartPromise) trayStartPromise = runStartTray();
+  return trayStartPromise;
 }
 
 app.whenReady().then(() => {
@@ -849,10 +1716,15 @@ app.whenReady().then(() => {
 
   createPetWindows();
 
+  // B3：渲染窗的绑定就绪与显示应用确认（只经 preload 白名单暴露的窄通道上报）。
+  ipcMain.on('pet:display-bound', handleDisplayBound);
+  ipcMain.on('pet:display-applied', handleDisplayApplied);
+
   // 宠物窗口跟随：renderer 逐帧上报窗口内容区位置/尺寸
   ipcMain.on('pet:set-bounds', (event, bounds) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win || win.isDestroyed()) return;
+    const petId = petForSender(event.sender);
+    if (!petId) return;
+    const win = windows.get(petId);
     const x = Number(bounds?.x);
     const y = Number(bounds?.y);
     const width = Number(bounds?.width);
@@ -873,33 +1745,49 @@ app.whenReady().then(() => {
     if (Number.isFinite(ml) && Number.isFinite(mt)) winMargins.set(win.id, { l: ml, t: mt });
     // 碰撞站场：位置必须用**包围盒左上角**（renderer 显式上报 boxX/boxY）——
     // 窗口坐标 = 包围盒 − margin（半只宠物宽），直接拿窗口坐标会让跨窗检测整体错位
-    const petId = [...windows.keys()].find((id) => windows.get(id) === win);
-    if (petId) {
-      const bx = Number(bounds?.boxX);
-      const by = Number(bounds?.boxY);
-      const size = Number(bounds?.size);
-      const bottomPad = Number(bounds?.bottomPad);
-      const vx = Number(bounds?.vx);
-      const vy = Number(bounds?.vy);
-      // 位置 + 尺寸 + 速度一并登记：set-bounds 是每次位置变化都会触发的全量上报
-      // （此前只更新 x/y，静止宠物 size 永远为 0，跨窗碰撞检测 `!o.size` 直接跳过它）；
-      // 速度取渲染端上报值（飞行中实时、静止/拖拽 = 0），落地后不再残留旧飞行速度。
-      updatePetState(petId, {
-        x: Number.isFinite(bx) ? bx : x,
-        y: Number.isFinite(by) ? by : y,
-        size: Number.isFinite(size) && size > 0 ? size : petStates.get(petId)?.size || 0,
-        bottomPad: Number.isFinite(bottomPad) && bottomPad > 0 ? bottomPad : petStates.get(petId)?.bottomPad || 0,
-        vx: Number.isFinite(vx) ? vx : 0,
-        vy: Number.isFinite(vy) ? vy : 0,
-      });
+    const bx = Number(bounds?.boxX);
+    const by = Number(bounds?.boxY);
+    const size = Number(bounds?.size);
+    // bottomPad=0 是合法几何值（脚底无额外垫高）：显式提供且 ≥0 就用新值；只有未提供/null/空串/负数/NaN
+    // 才沿用旧值（最终落 0）。不能直接 Number(bounds?.bottomPad)：Number(null)/Number('')===0 会把缺省当 0。
+    const rawPad = bounds?.bottomPad;
+    const bottomPad = rawPad === null || rawPad === undefined || rawPad === '' ? NaN : Number(rawPad);
+    const vx = Number(bounds?.vx);
+    const vy = Number(bounds?.vy);
+    // 位置 + 尺寸 + 速度一并登记：set-bounds 是每次位置变化都会触发的全量上报
+    // （此前只更新 x/y，静止宠物 size 永远为 0，跨窗碰撞检测 `!o.size` 直接跳过它）；
+    // 速度取渲染端上报值（飞行中实时、静止/拖拽 = 0），落地后不再残留旧飞行速度。
+    updatePetState(petId, {
+      x: Number.isFinite(bx) ? bx : x,
+      y: Number.isFinite(by) ? by : y,
+      size: Number.isFinite(size) && size > 0 ? size : petStates.get(petId)?.size || 0,
+      bottomPad: Number.isFinite(bottomPad) && bottomPad >= 0 ? bottomPad : petStates.get(petId)?.bottomPad || 0,
+      vx: Number.isFinite(vx) ? vx : 0,
+      vy: Number.isFinite(vy) ? vy : 0,
+    });
+  });
+
+  // 渲染端订阅完 pet:flight-states 后的无载荷就绪信号（B3 热更新握手落地前的后备）：
+  // 只向 sender 的窗口单播其它活宠的当前状态，不让 did-finish-load 提前消耗唯一首帧。
+  // 首只宠物且没有任何同伴窗口时不发空快照；有同伴窗口但对方尚未上报时发 {} 无害。
+  ipcMain.on('pet:states-ready', (event) => {
+    const petId = petForSender(event.sender);
+    if (!petId) return;
+    let hasPeer = false;
+    for (const [pid, peerWin] of windows) {
+      if (pid === petId) continue;
+      if (peerWin && !peerWin.isDestroyed() && windowPetIds.get(peerWin) === pid) {
+        hasPeer = true;
+        break;
+      }
     }
+    if (!hasPeer) return;
+    sendStatesTo(windows.get(petId), snapshotPetStates(petId));
   });
 
   // 飞行状态上报（碰撞站场）：renderer 飞行中每 ~30ms 上报一次自己的位置/速度/尺寸
   ipcMain.on('pet:report-flight', (event, state) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win || win.isDestroyed()) return;
-    const petId = [...windows.keys()].find((id) => windows.get(id) === win);
+    const petId = petForSender(event.sender);
     if (!petId) return;
     const s = state || {};
     const x = Number(s.x);
@@ -907,28 +1795,48 @@ app.whenReady().then(() => {
     const vx = Number(s.vx);
     const vy = Number(s.vy);
     const size = Number(s.size);
-    const bottomPad = Number(s.bottomPad);
+    const rawPad = s.bottomPad;
+    const bottomPad = rawPad === null || rawPad === undefined || rawPad === '' ? NaN : Number(rawPad);
     if (![x, y, vx, vy, size, bottomPad].every(Number.isFinite)) return;
     updatePetState(petId, { x, y, vx, vy, size, bottomPad });
   });
 
-  // 碰撞结果转发：飞行方窗口检测到撞到 targetId → 把动量结果（目标新初速）转发给目标窗口
+  // 先核对来源与目标。双端冲量必须在这里统一决定，发送方不能在本地先弹一次。
   ipcMain.on('pet:collide-result', (event, payload) => {
+    const senderId = petForSender(event.sender);
+    if (!senderId) return;
     const targetId = payload && typeof payload === 'object' ? String(payload.targetId || '') : '';
     const vx = Number(payload?.vx);
     const vy = Number(payload?.vy);
-    if (!targetId || !Number.isFinite(vx) || !Number.isFinite(vy)) return;
+    const source = windows.get(senderId);
     const targetWin = windows.get(targetId);
-    if (targetWin && !targetWin.isDestroyed()) {
-      targetWin.webContents.send('pet:hit', { vx, vy });
+    if (!targetId || targetId === senderId || !Number.isFinite(vx) || !Number.isFinite(vy) ||
+        !targetWin || targetWin.isDestroyed() || windowPetIds.get(targetWin) !== targetId) {
+      if (payload?.rebound !== undefined) endContact(source, targetId);
+      return;
     }
+    if (payload.rebound !== undefined) {
+      const own = payload.rebound;
+      if (contacts.get(source)?.has(targetWin)) return;
+      if (!own || !Number.isFinite(own.vx) || !Number.isFinite(own.vy) ||
+          !Number.isSafeInteger(own.token) || !touching(source, targetWin)) {
+        endContact(source, targetId);
+        return;
+      }
+      trackContact(source, targetWin);
+      trackContact(targetWin, source);
+      source.webContents.send('pet:hit', { vx: own.vx, vy: own.vy, token: own.token });
+    }
+    // 兼容旧窗口只上报目标冲量的消息，旧调用者已在本地处理自身回弹。
+    targetWin.webContents.send('pet:hit', { vx, vy });
   });
 
   // 点击穿透翻转：renderer 在光标进/出身体命中区时上报；穿透期间仍保留 forward（mousemove 继续转发）。
-  // 兜底轮询（见 createPetWindows）也走同一个出口 setWindowIgnore，两条通道共享同一份镜像状态。
+  // 兜底轮询（见 pollVisiblePointers）也走同一个出口 setWindowIgnore，两条通道共享同一份镜像状态。
   ipcMain.on('pet:set-interactive', (event, interactive) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win || win.isDestroyed()) return;
+    const petId = petForSender(event.sender);
+    if (!petId) return;
+    const win = windows.get(petId);
     const input = inputRegions.get(win.id);
     // 渲染端的旧 menuOpen/chatOpen 守卫会请求整窗可交互；这里按真实光标和控件矩形裁定。
     const ignoring =
@@ -951,19 +1859,22 @@ app.whenReady().then(() => {
   // 否则会出现"两条通道抢着翻同一个窗口"的竞态。
   // 设置面板要焦点：showInactive 出来的窗口渲染端 focus() 无效，只能主进程代劳。
   ipcMain.on('pet:focus-window', (event) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (win && !win.isDestroyed()) win.focus();
+    const petId = petForSender(event.sender);
+    if (petId) windows.get(petId).focus();
   });
 
   ipcMain.on('pet:input-busy', (event, busy) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win || win.isDestroyed()) return;
+    const petId = petForSender(event.sender);
+    if (!petId) return;
+    const win = windows.get(petId);
     inputBusy.set(win.id, !!busy);
   });
 
   ipcMain.on('pet:input-regions', (event, input) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win || win.isDestroyed() || !input || !Array.isArray(input.rects)) return;
+    const petId = petForSender(event.sender);
+    if (!petId) return;
+    const win = windows.get(petId);
+    if (!input || !Array.isArray(input.rects)) return;
     const rects = input.rects.filter(
       (r) => r && [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.width > 0 && r.height > 0,
     );
@@ -999,6 +1910,7 @@ app.whenReady().then(() => {
   //     与安装路径探测。
   //   site（dsh web / 独立模式）→ 原行为：系统默认浏览器打开站点。
   ipcMain.on('pet:open-site', (event, payload) => {
+    if (!petForSender(event.sender)) return;
     const url = payload && typeof payload === 'object' ? String(payload.url || '') : '';
     if (!/^https?:[/][/]/.test(url)) return;
     if (OPEN_TARGET === 'desktop') {
@@ -1273,8 +2185,15 @@ app.whenReady().then(() => {
   }
 });
 
+// 进入退出流程：热更新/托盘操作的后续异步步骤一律不再改菜单、不再发宿主消息。
+// （单独注册，和 destroyTray 的解构无关；重复 before-quit 无副作用。）
+app.on('before-quit', () => {
+  quitting = true;
+});
+
 // 正常退出和宿主断联共用清理。断联时不能再向已经关闭的日志管道写入。
 function destroyTray() {
+  stopPointerPolling();
   if (!tray) return;
   try {
     tray.destroy();

@@ -60,6 +60,25 @@ async function run(root) {
   assert.equal(summary('day=2025-12-31').total.total, 26);
   pass++;
 
+  // 今天的总数只取今天，参照图还要保留本地六天前的零点。旧模型也要能调价。
+  const startDay = +new Date(2025, 11, 27);
+  const historic = usageRow('chat', { ...selection, model: 'historic' }, usage, 'ok', startDay - 1);
+  const later = usageRow('chat', selection, usage, 'failed', +new Date(2026, 0, 2, 23));
+  const edge = usageRow('chat', selection, usage, 'ok', startDay);
+  const boundary = qs => summarizeUsage({ rows: [later, historic, edge], rates: { [historic.key]: { input: 7 } } },
+    new URLSearchParams(qs), now);
+  const today = boundary('');
+  assert.deepEqual(today.days.map(d => d.calls), [1, 0, 0, 0, 0, 0, 1]);
+  assert.equal(today.rows[0].status, 'failed');
+  assert.equal(today.total.calls, 1);
+  const oldModel = today.models.find(m => m.key === historic.key);
+  assert.deepEqual([oldModel.manual, oldModel.rates.input, oldModel.calls], [true, 7, 0]);
+  assert.deepEqual(boundary('range=week&hour=0').rows.map(r => r.at), [startDay]);
+  assert.equal(boundary('day=2025-12-26').rows[0].at, startDay - 1);
+  assert.equal(boundary('range=all').total.calls, 3);
+  assert.deepEqual(boundary('range=unknown'), today);
+  pass++;
+
   const week = summary('range=week').rhythm;
   assert.deepEqual([week.days.length, week.streak, week.best, week.average, week.hours[0].calls], [4, 3, 3, 26, 4]);
   assert.equal(summary('range=week&hour=0').total.calls, 4);

@@ -6,14 +6,16 @@ deadline.arm(20000, 'bubble-lifecycle 用例（有 Promise 没结算）');
 
 const root = path.join(__dirname, '..');
 const src = fs.readFileSync(path.join(root, 'runtime/electron-helper/voice/voice.js'), 'utf8').replace(/\r\n/g, '\n');
-const start = src.indexOf('  /**\n   * 播完了把「我这口气泡」收掉。');
-const end = src.indexOf('  // ---------- 设置：来自 DSH 设置页');
+// 用实际函数边界定位，设置说明改写或翻译后仍能测试同一段收尾逻辑。
+const start = src.indexOf('  function endOwnBubble(');
+const retract = src.indexOf('  function retractBubble(', start);
+const end = src.indexOf('\n  }', retract) + 4;
 const results = [];
 function check(name, cond, extra) {
 	results.push({ name, ok: !!cond });
 	console.log((cond ? 'PASS ' : 'FAIL ') + name + (extra ? ' — ' + extra : ''));
 }
-check('能切出气泡收尾实现', start > 0 && end > start);
+check('能切出气泡收尾实现', start > 0 && retract > start && end > retract);
 
 const timers = [];
 let nextId = 0;
@@ -108,6 +110,31 @@ const small = placement(348, 260, 12);
 check('小宠物固定大字号时优先在下方显示', small.fits && small.below && small.scale === 1);
 const oversized = placement(440, 820, 12);
 check('可见空间仍不足时只缩放该气泡', oversized.fits && oversized.scale > 0 && oversized.scale < 1);
+
+// 余额说明、余额读数和点击展开共用一个消失计时，独立于淡出重绘和碎碎念。
+{
+	const events = fs.readFileSync(path.join(root, 'runtime/electron-helper/events.js'), 'utf8');
+	class Sprite {}
+	new Function('PetSprite', 'window', 'BUBBLE_DURATION_MS', 'BALANCE_FADE_MS', 'S', events)(
+		Sprite, { ...fakeWindow, setTimeout: fakeSetTimeout }, 10000, 250,
+		{ balancePercent: () => undefined, balanceBubbleView: state => state.label });
+	const s = Object.assign(new Sprite(), { pet: { balanceEnabled: false }, bubbleTimer: null,
+		balanceFadeTimer: null, balanceClickable: () => true, renderBubble() {}, bubble: { classList: { add() {}, remove() {} } } });
+	s.showBalanceNotice({ ok: false, label: '提示' }, true);
+	const first = timers.at(-1);
+	check('不可用时给手动查询紧凑气泡', s.bubbleOn && s.balanceWrap && s.balanceView === '提示' && first.ms === 10000);
+	s.showBalanceNow({ ok: true, label: '金额' }, true);
+	const normal = timers.at(-1);
+	check('手动余额恢复常规气泡并重置显示时间', first.cleared && s.bubbleOn && !s.balanceWrap && !s.balanceExpanded &&
+		s.balanceView === '金额' && s.balanceState.label === '金额' && normal.ms === 10000);
+	s.toggleBalanceDetail();
+	const expanded = timers.at(-1);
+	check('展开后另有十秒阅读时间', normal.cleared && s.balanceExpanded && expanded.ms === 10000);
+	timers.at(-2).fn();
+	check('淡出重绘不收起余额', s.bubbleOn && !expanded.cleared);
+	expanded.fn();
+	check('阅读时间用完收起余额', !s.bubbleOn);
+}
 
 deadline.disarm();
 const bad = results.filter((r) => !r.ok);

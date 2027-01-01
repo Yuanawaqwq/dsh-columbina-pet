@@ -11,7 +11,7 @@
 <p><a href="README.md">中文</a> | <a href="README.en.md">English</a> | <strong>日本語</strong></p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-a98cc9.svg)](LICENSE)
-![DSH](https://img.shields.io/badge/DSH-0.2.x%20%7C%200.3.0--rc.5-a98cc9.svg)
+![DSH](https://img.shields.io/badge/DSH-0.2.x%20%7C%200.3.0--rc.5%20%7C%200.4.0--rc.2-a98cc9.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-a98cc9.svg)
 
 <br />
@@ -55,6 +55,14 @@
 ## 更新のお知らせ
 
 > バージョンごとの詳細は [CHANGELOG.md](./CHANGELOG.md)、ダウンロードできるパッケージは [Releases](https://github.com/Yuanawaqwq/dsh-columbina-pet/releases) をご覧ください。最近のいくつかのバージョンはここに一段落を残し、**何を変えたか、設定を触る必要があるか**を説明します。
+
+### 1.3.3
+
+DeepSeek Harness **0.4.0-rc.1 と 0.4.0-rc.2** に対応しました。更新後は DSH を完全に終了してから再起動し、開いているウェブページを再読み込みしてください。設定と音声パックは引き継がれます。
+
+- ドラッグ時の細かな移動を反映します。ペット同士が触れている間は一度だけ跳ね返り、離れると再び反応します。
+- デスクトップではカーソル位置の取得を共有し、判定は各ウィンドウで行います。ウェブでは読み込み中の音声インデックスを共有します。AI のつぶやきは引き続き無音です。
+- デスクトップの音声初期設定はページごとに一度読み込みます。失敗時は表示中に最大 2 回再試行します。
 
 ### 1.3.2
 
@@ -251,8 +259,10 @@ DSH のペット設定で対象のペットを選び、AI によるつぶやき�
 
 | 項目 | 要件 |
 | --- | --- |
-| DSH | 隔離環境でインストールを確認したバージョン　0.2.0-rc.1–rc.2、0.2.1-rc.1–rc.5、0.2.2-rc.1–rc.5、0.3.0-rc.1–rc.5 |
-| Node.js | ≥ 22.12 |
+| DSH | バージョン互換性チェックを通過した候補版　0.2.0-rc.1–rc.2、0.2.1-rc.1–rc.5、0.2.2-rc.1–rc.5、0.3.0-rc.1–rc.5、0.4.0-rc.1–rc.2 |
+| 今回の隔離環境でインストールを確認した版 | 0.3.0-rc.5 / 0.4.0-rc.1 / 0.4.0-rc.2 |
+| 旧版のインストール範囲 | 従来どおり 0.2.0-rc.1 以降の 0.2.x を対象とします。DSH がプレリリースを照合する場合、一部の alpha 版もインストールできることがあります。検証済みの RC は上の行に記載しています。 |
+| Node.js | プラグインは 22.12 以上。DSH 0.4.0-rc.2 の CLI を単独で使う場合は Node.js ^24.22.3 または 26.13.1 以上 |
 | OS | Windows / macOS / Linux |
 | Electron | 43.3.0（初回実行時に自動ダウンロード、または手動で `node scripts/ensure-electron.mjs`） |
 
@@ -325,7 +335,7 @@ FFMPEG=/path/to/ffmpeg node scripts/shrink-webm.mjs --crf 30 --backup D:/backup/
 
 **④ インストール方法を選ぶ**
 
-- プラグインマーケット／`npm i dsh-columbina-pet`：tarball（148 MB）だけをダウンロードし、git 履歴は含みません
+- プラグインマーケット／`npm i dsh-columbina-pet`：tarball（149 MB）だけをダウンロードし、git 履歴は含みません
 - `git clone` でソースからインストール：リポジトリは履歴を含むため tarball より大きく、更新も自分で pull する必要があります
 - 更新時に npm はパッケージ全体を取り直します（ローカルキャッシュが効けばかなり速くなります）。そのため「素材の外置」は繰り返しの更新に最も効きます
 
@@ -333,7 +343,7 @@ FFMPEG=/path/to/ffmpeg node scripts/shrink-webm.mjs --crf 30 --backup D:/backup/
 
 > ℹ️ **上流の `dsh-pet` と共存できます**（1.0.4 から）：このプラグインのルートパスプレフィックス、bridge scheme、ユーザーディレクトリ、セッション ID は `dsh-columbina-pet*` 名前空間へ移り、上流と `/dsh-pet-7340` を取り合うことはなくなりました。古いブックマークとの互換のため旧プレフィックスの登録も試みますが、上流が使っていれば静かに飛ばします。
 
-> 📦 **初回インストールには少し時間がかかります**：パッケージには四セットの 2D live 姿のモーションビデオが入っており、tarball は約 148 MB（展開すると約 161 MB）です。GitHub や npm からの取得に数分かかるのは正常なので、途中でキャンセルしないでください。インストール後は**DSH を完全に終了してから開き直す**必要があります。そうして初めて新しいコードに切り替わります。
+> 📦 **初回インストールには少し時間がかかります**：パッケージには四セットの 2D live 姿のモーションビデオが入っており、tarball は約 149 MB（展開すると約 163 MB）です。GitHub や npm からの取得に数分かかるのは正常なので、途中でキャンセルしないでください。インストール後は**DSH を完全に終了してから開き直す**必要があります。そうして初めて新しいコードに切り替わります。
 
 ### DSH のプラグイン管理からインストール（推奨）
 
@@ -364,7 +374,7 @@ npm install dsh-columbina-pet
 ```jsonc
 {
   "dependencies": {
-    "dsh-columbina-pet": "^1.3.2"
+    "dsh-columbina-pet": "^1.3.3"
   },
   "dsh": {
     "profile": {
@@ -379,14 +389,14 @@ npm install dsh-columbina-pet
 
 **DSH を完全に終了してから開き直します**（ウィンドウを閉じる、ページを再読み込みするだけでは再起動になりません）。
 
-### npm からインストール（1.3.2）
+### npm からインストール
 
 ```bash
 cd ~/.dsh/profiles/<你的 profile>
-npm install dsh-columbina-pet@1.3.2
+npm install dsh-columbina-pet@1.3.3
 ```
 
-> DSH 0.3.0-rc.5 では、ホストやウェブ側が提供する依存関係について pnpm が警告を出すことがあります。インストールの終了コードと再起動後のプラグインの状態を確認し、読み込みに失敗した場合はエラーの内容を確認してください。
+> DSH 0.3.0-rc.5、0.4.0-rc.1、0.4.0-rc.2 では、ホストやウェブ側が提供する依存関係について pnpm が警告を出すことがあります。インストールの終了コードを確認してください。完全に再起動した後、`activatedVersion` が目的のバージョンであり、`hostModulesSha256` と `activatedHostModulesSha256` が一致することを確認してください。読み込みに失敗した場合はエラーの内容を確認してください。
 
 インストール後、同じく `dsh-columbina-pet` を profile の `dsh.profile.bundles` に追加し、**DSH を完全に終了してから開き直します**。
 
@@ -406,7 +416,7 @@ npm install file:C:\path\to\dsh-columbina-pet
 npm install file:/path/to/dsh-columbina-pet
 ```
 
-> 説明：リポジトリには約 147 MB の 2D 姿モーション素材が含まれています（ボイスパックは外置でリポジトリには入っていません。姿は 1.1.11 の元素材のままで、非可逆圧縮はしていません）。npm パッケージの tarball は約 148 MB、展開すると約 161 MB です。自分で小さくしたい場合は `node scripts/shrink-webm.mjs` を実行してください：VP9+alpha で再エンコードし、crf 24 の実測で 143.4 MB → 87.3 MB、先頭フレームの RGB 平均差 0.5/255、透明部の最大差 4/255 で、肉眼では差が分かりません。国内から registry へ直結すると遅いことがあります。回線が良くないときは GitHub や Release の添付を優先するか、下のミラー設定で速くしてください。
+> 説明：リポジトリには約 147 MB の 2D 姿モーション素材が含まれています（ボイスパックは外置でリポジトリには入っていません。姿は 1.1.11 の元素材のままで、非可逆圧縮はしていません）。npm パッケージの tarball は約 149 MB、展開すると約 163 MB です。自分で小さくしたい場合は `node scripts/shrink-webm.mjs` を実行してください：VP9+alpha で再エンコードし、crf 24 の実測で 143.4 MB → 87.3 MB、先頭フレームの RGB 平均差 0.5/255、透明部の最大差 4/255 で、肉眼では差が分かりません。国内から registry へ直結すると遅いことがあります。回線が良くないときは GitHub や Release の添付を優先するか、下のミラー設定で速くしてください。
 
 ### 国内からのネットワーク高速化（任意）
 
@@ -517,7 +527,7 @@ node node_modules/dsh-columbina-pet/scripts/ensure-electron.mjs
 
 ### 初回インストールが遅く、固まったように見える
 
-- tarball は約 148 MB（展開すると約 161 MB）なので、数分かかるのは正常です。**途中でキャンセルしないでください**——キャンセルすると `node_modules` が半端に残ります。
+- tarball は約 149 MB（展開すると約 163 MB）なので、数分かかるのは正常です。**途中でキャンセルしないでください**——キャンセルすると `node_modules` が半端に残ります。
 - ディスクに少なくとも 400 MB 空けてください。プロキシや社内ネットワークが npm registry を遮断していることもあります。
 - 本当に固まったら：`node_modules/dsh-columbina-pet` を削除して入れ直せば済みます（ほかの依存は触らなくて構いません）。
 
@@ -643,7 +653,7 @@ node node_modules/dsh-columbina-pet/scripts/ensure-electron.mjs
 
 - ボイス索引：`runtime/electron-helper/voice/voice-index.js`（`window.__COLUMBINA_VOICE`。セリフ表、意味グループ、四セットの skins、スタンプのタグを含む）。
 - 音声：`~/.dsh/columbina-pet/voice/official/<lang>/<file>.ogg` に外置（77 句 × 三言語、初回起動時にダウンロード。パッケージ内の `runtime/electron-helper/voice/official` は npm パッケージから除外済み）。94 本のクリップ音声は `runtime/electron-helper/voice/clips/` にあります。
-- 設定のミラー：`runtime/electron-helper/voice/voice-settings.js` は既定値の静的コピーです。メニューでの調整はブラウザの `localStorage` にも書き込まれます（キー `columbina-voice-local-v1`）。
+- デスクトップの各ウィンドウは、同梱の `runtime/electron-helper/voice/voice-settings.js` から既定値を一度だけ読み込みます。読み込みに失敗した場合は最大 2 回まで再試行します。このファイルを編集した場合は、デスクトップペットのページを再読み込みしてください。メニューでの変更はブラウザの `localStorage`（キー `columbina-voice-local-v1`）に保存され、更新日時の新しいローカル設定が優先されます。
 - セリフを追加したい：`voice-index.js` の `lines` / `menu` に項目を足し、音声を対応する言語ディレクトリへ置いて、デスクトップマスコットを再起動すれば完了です。メニューのラベルはセリフのインデックスにマップされるので、ラベルを変えたら `menu` も忘れずに合わせてください。
 - キャラクターを替えたい：四セットの `webm` モーション、`assets/memes`、`voice/official/*`、`voice-index.js` を差し替え、`assets/config.jsonc` の名前と人格設定を自分のキャラクターに変えてください。
 

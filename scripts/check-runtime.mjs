@@ -36,6 +36,11 @@ for (const name of [
 ]) sync(core, "src/shared/" + name + ".ts");
 sync(core, "pet/sticker-preview");
 sync(core, "pet/whisper-view");
+sync(core, "pet/motion-plan");
+sync(core, "pet/config-pets");
+sync(core, "pet/font-presets");
+sync(core, "pet/state-readers");
+sync(core, "pet/throw-math");
 sync(voice, "pet/stickers");
 sync(voice, "pet/labels");
 sync(voice, "pet/settings");

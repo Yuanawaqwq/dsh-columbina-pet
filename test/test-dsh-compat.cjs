@@ -5,7 +5,7 @@ const path = require('node:path');
 const root = path.join(__dirname, '..');
 const pkg = require('../package.json');
 const releases = pkg.dsh.compatibility.dshReleases;
-const series = [['0.2.0', 2], ['0.2.1', 5], ['0.2.2', 5], ['0.3.0', 5]];
+const series = [['0.2.0', 2], ['0.2.1', 5], ['0.2.2', 5], ['0.3.0', 5], ['0.4.0', 2]];
 const tested = series.flatMap(([base, count]) =>
   Array.from({ length: count }, (_, i) => base + '-rc.' + (i + 1)));
 let pass = 0;
@@ -14,9 +14,10 @@ assert.equal(releases['0.1.7-rc.2'], 'incompatible');
 assert.deepEqual(Object.keys(releases).filter(v => releases[v] === 'compatible').sort(), tested);
 pass++;
 
-// 默认 semver 需要为各组 RC 分别写出范围。DSH 另启用 includePrerelease。
-const ranges = ['>=0.2.0-rc.1 <0.3.0', ...series.slice(1).map(([base, last]) =>
-  '>=' + base + '-rc.1 <=' + base + '-rc.' + last)];
+// 默认 semver 需要为各组 RC 分别写出范围。DSH 启用 includePrerelease，
+// 所以 0.2.x 的上界用 <0.3.0-0，避免把 0.3.0-rc.6 等未验证版本也放进来。
+const ranges = ['>=0.2.0-rc.1 <0.3.0-0', ...series.slice(1).map(([base, last]) =>
+  last === 1 ? base + '-rc.1' : '>=' + base + '-rc.1 <=' + base + '-rc.' + last)];
 const DSH = [
   '@deepseek-ai/dsh-agent-default-model',
   '@deepseek-ai/dsh-client-connection',
@@ -44,7 +45,8 @@ for (const file of ['README.md', 'README.en.md', 'README.ja.md']) {
   const table = lines.find(line => line.startsWith('| DSH |'));
   const badge = lines.find(line => line.startsWith('![DSH]('));
   for (const [base, last] of series) {
-    assert(table?.includes(base + '-rc.1–rc.' + last), file + ' ' + base);
+    const expected = base + '-rc.1' + (last === 1 ? '' : '–rc.' + last);
+    assert(table?.split(/[,、\s|]+/).includes(expected), file + ' ' + base);
   }
   assert(badge?.includes(tested.at(-1).replace('-', '--')), file + ' badge');
   pass++;

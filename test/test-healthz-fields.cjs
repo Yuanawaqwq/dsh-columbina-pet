@@ -50,7 +50,8 @@ try {
   write("lib/index.js", "entry");
   write("lib/client.js", "abc");
   write("lib/host/state.js", "original");
-  const { snapshot } = createBuildInfo(tmp);
+  const info = createBuildInfo(tmp);
+  const { snapshot } = info;
   const activated = snapshot();
   const sha = text => crypto.createHash("sha256").update(text).digest("hex");
   ok(activated.buildSha256 === sha("entry") && activated.clientBuildSha === sha("abc") &&
@@ -72,6 +73,14 @@ try {
   fs.unlinkSync(path.join(tmp, "lib", "shared", "range.cjs"));
   write("package.json", '{"version":"1.0.1"}');
   ok(snapshot().needsRestart && snapshot().activatedVersion === "1.0.0", "纯版本变化也能识别");
+  write("lib/index.js", "replacement entry");
+  ok(info.activatedBuildSha256 === sha("entry") && snapshot().buildSha256 === sha("replacement entry") &&
+    createBuildInfo(tmp).activatedBuildSha256 === sha("replacement entry"), "轻量指纹只在重新激活后改变");
+  fs.unlinkSync(path.join(tmp, "lib", "index.js"));
+  const unavailable = createBuildInfo(tmp);
+  write("lib/index.js", "restored");
+  ok(unavailable.activatedBuildSha256 === null && unavailable.snapshot().needsRestart,
+    "启动时入口不可读，轻量指纹不能借用后来恢复的磁盘值");
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

@@ -18,7 +18,10 @@ const schedStart = client.indexOf('useEffect(() => {\n\t\t\tif (cfg.display !== 
 check('能切出碎碎念排程 effect', schedStart > 0, schedStart);
 const schedEnd = client.indexOf('\t\t}, [cfg.display, wvReady]);', client.indexOf('wvWarmedRef.current = false;', schedStart)) +
 	'\t\t}, [cfg.display, wvReady]);'.length;
-const schedSrc = client.slice(schedStart, schedEnd);
+const workStart = client.indexOf('function isActiveWork(');
+const workEnd = client.indexOf('function PetCard(', workStart);
+check('排程使用页面共用的工作状态判断', workStart >= 0 && workEnd > workStart);
+const schedSrc = client.slice(workStart, workEnd) + client.slice(schedStart, schedEnd);
 check('切出的源码含热身与周期两段', schedSrc.indexOf('wvWarmupRef.current = window.setTimeout') > 0 &&
 	schedSrc.indexOf('webAutoVoice("interval"') > 0);
 
@@ -58,11 +61,12 @@ function makeClock() {
 	return { setTimeout: setTimeoutFake, setInterval: setIntervalFake, clearTimeout: clearFake, clearInterval: clearFake, advance, timers, now: () => now };
 }
 
-function makeHost() {
+function makeHost(workStatusCurrent) {
 	const clock = makeClock();
 	const state = { warm: 0, interval: 0, quiet: false, loaded: true };
 	const wvWarmedRef = { current: false };
 	const wvWarmupRef = { current: 0 };
+	const workStatusRef = { current: workStatusCurrent === undefined ? null : workStatusCurrent };
 	const prefsRef = { current: { enabled: true, intervalSec: 90, subLang: 'zh' } };
 	let cleanups = [];
 	let lastErr = null;
@@ -74,7 +78,7 @@ function makeHost() {
 			'wvLoadedRef', 'wvLoadedEpochRef', 'wvLoadEpochRef', 'webPrefsShared',
 			allowedSrc + '\n' + schedSrc + '\nreturn null;');
 		try {
-			body(useEffect, { display: 'web' }, 1, state.loaded, prefsRef, { current: null }, wvWarmedRef, wvWarmupRef,
+			body(useEffect, { display: 'web' }, 1, state.loaded, prefsRef, workStatusRef, wvWarmedRef, wvWarmupRef,
 				() => state.quiet,
 				(kind) => { if (kind === 'warmup') state.warm += 1; else state.interval += 1; },
 				() => 'musing', clock, { log() {} },
@@ -105,7 +109,7 @@ function makeHost() {
 		runCardEffect((fn) => { fn(); });
 	};
 	const setLoaded = (v) => { state.loaded = v; };
-	return { clock, state, wvWarmedRef, wvWarmupRef, prefsRef, mounted, runEffect, rerun, unmount, remount, setLoaded, err: () => lastErr };
+	return { clock, state, wvWarmedRef, wvWarmupRef, workStatusRef, prefsRef, mounted, runEffect, rerun, unmount, remount, setLoaded, err: () => lastErr };
 }
 
 // 首次就绪：第 12 秒热身、第 90 秒周期
@@ -142,6 +146,37 @@ host3.prefsRef.current.enabled = true;
 host3.rerun();
 host3.clock.advance(12000);
 check('重新开启语音后热身可以再排一次', host3.state.warm === 1, `warm=${host3.state.warm}`);
+
+// 工作状态快照为清空态（宿主 DELETE /work-status 后发布 {state:null, task:null}）：
+// 只有「有档位且不是终态」才算忙；把带 state:null 的快照当忙会让周期播报清空后永久停摆（E2e S6d 实测）。
+const hostW = makeHost({ state: null, task: null });
+hostW.runEffect();
+hostW.clock.advance(12000);
+check('清空快照（state:null）不挡热身', hostW.state.warm === 1, `warm=${hostW.state.warm}`);
+hostW.clock.advance(78000);
+check('清空快照（state:null）不误判忙碌，第 90 秒周期照常', hostW.state.interval === 1, `interval=${hostW.state.interval}`);
+hostW.workStatusRef.current = { state: 'working', task: '占位' };
+hostW.clock.advance(90000);
+check('working 档仍让周期播报这次跳过', hostW.state.interval === 1, `interval=${hostW.state.interval}`);
+hostW.workStatusRef.current = { state: null, task: null };
+hostW.clock.advance(90000);
+check('清空快照后下一轮周期恢复开口（interval=2）', hostW.state.interval === 2, `interval=${hostW.state.interval}`);
+hostW.workStatusRef.current = { state: 'success', task: null };
+hostW.clock.advance(90000);
+check('终态 success 不挡周期', hostW.state.interval === 3, `interval=${hostW.state.interval}`);
+hostW.workStatusRef.current = { state: 'error', task: null };
+hostW.clock.advance(90000);
+check('终态 error 不挡周期', hostW.state.interval === 4, `interval=${hostW.state.interval}`);
+
+for (const state of ['thinking', 'waiting', 'result']) {
+	const active = makeHost({ state, task: null });
+	active.runEffect();
+	active.clock.advance(90000);
+	check(state + ' 挡周期但保留首次热身', !active.err() && active.state.warm === 1 && active.state.interval === 0);
+	active.workStatusRef.current = { state: null, task: null };
+	active.clock.advance(90000);
+	check(state + ' 清空后下一周期正常', !active.err() && active.state.interval === 1);
+}
 
 // 真就绪：索引或偏好还没装载时，菜单刷新不能把热身放出去（6.2sol 第十一批复核 3）
 const host4 = makeHost();
@@ -428,7 +463,8 @@ async function withWarmup(fn) {
 		// ---------- 2.5 装载轮次：双端切仅网页，旧偏好不能把热身放出来（6.2sol 第十二批复核 P2） ----------
 		const loadStart = client.indexOf('if (!isWebVisible(cfg.display)) return;');
 		check('能切出装载 effect', loadStart > 0, loadStart);
-		const loadEnd = client.indexOf('}, [cfg.display]);', loadStart) + '}, [cfg.display]);'.length;
+		const loadDeps = '}, [cfg.display, wvLoadAttempt]);';
+		const loadEnd = client.indexOf(loadDeps, loadStart) + loadDeps.length;
 		const loadSrc2 = client.slice(client.lastIndexOf('useEffect(() => {', loadStart), loadEnd);
 		const sharedSrc = client.slice(client.indexOf('const webRevProof ='), client.indexOf('const webFetchPrefsV2 ='))
 			+ client.slice(client.indexOf('const webCommitEmptyStore ='), client.indexOf('/** 恢复草稿只搬'))
@@ -499,7 +535,6 @@ async function withWarmup(fn) {
 			const loadedEpochRef = { current: 0 };
 			const blockedRef = { current: false };
 			const blockedRevokeRef = { current: null };
-			const readBaseRef = { current: null };
 		const dirtyRef = { current: null };
 		const dirtySeqRef = { current: null };
 		const dirtyAtLoadRef = { current: null };
@@ -568,11 +603,11 @@ async function withWarmup(fn) {
 				const useEffect = (fn) => { loadClean = fn(); };
 				new Function('useEffect', 'isWebVisible', 'webLoadIndex', 'webFetchPrefs', 'wvIndexRef', 'wvPrefsRef', 'wvLoadEpochRef',
 					'setWvLoaded', 'setWvReady', 'applyWebSkin', 'cfg',
-					'wvLoadedRef', 'wvLoadedEpochRef', 'wvBlockedRef', 'wvBlockedRevokeRef', 'wvWarmupRef', 'wvWarmedRef', 'wvPrefsReadBaseRef', 'wvPrefsDirtyRef', 'wvPrefsDirtySeqRef', 'wvPrefsDirtyAtLoadRef', 'wvPrefsEditsInLoadRef', 'wvLoadOpenRef', 'wvPrefsSnapshotRef', 'window', 'webHostIdentity',
+					'wvLoadedRef', 'wvLoadedEpochRef', 'wvBlockedRef', 'wvBlockedRevokeRef', 'wvWarmupRef', 'wvWarmedRef', 'wvPrefsDirtyRef', 'wvPrefsDirtySeqRef', 'wvPrefsDirtyAtLoadRef', 'wvPrefsEditsInLoadRef', 'wvLoadOpenRef', 'wvPrefsSnapshotRef', 'window', 'webHostIdentity',
 					'webPrefsShared', 'webPrefsNotify', 'webPrefsHasPending', 'WEB_VOICE_DEFAULT', 'webCommitPrefsSnapshot', 'webProbePrefsHost', 'webSuspendAutoVoice',
-					loadSrc2 + '\nreturn null;')(useEffect, (d) => d !== 'desktop', webLoadIndex, webFetchPrefs, idxRef, prefsR, loadEpochRef,
+					'const wvLoadAttempt = 0;\n' + loadSrc2 + '\nreturn null;')(useEffect, (d) => d !== 'desktop', webLoadIndex, webFetchPrefs, idxRef, prefsR, loadEpochRef,
 					(v) => { pendingLoaded = v; scheduleAsync(); }, (v) => { pendingReady = v; scheduleAsync(); }, (id, opts) => { skinCalls.push([id, opts && opts.persist === false ? 'persist:false' : 'persist']); }, { display: st.display },
-					loadedRef, loadedEpochRef, blockedRef, blockedRevokeRef, warmupRef, warmRef, readBaseRef, dirtyRef, dirtySeqRef,
+					loadedRef, loadedEpochRef, blockedRef, blockedRevokeRef, warmupRef, warmRef, dirtyRef, dirtySeqRef,
 				dirtyAtLoadRef, editsInLoadRef, loadOpenRef, prefsSnapRef, windowStub, webHostIdentity,
 					shared, () => {}, () => Object.keys(shared.pendingValues || {}).length > 0, defaults,
 					common.webCommitPrefsSnapshot, common.webProbePrefsHost, () => { suspend.n += 1; shared.revokeSeq += 1; });
@@ -1095,6 +1130,34 @@ async function withWarmup(fn) {
 			sh2.pendingValues.voiceLang === undefined,
 			JSON.stringify({ store: sh2.storeEpoch, draft: sh2.pendingValues, arch: sh2.pendingArchived['legacy'] && sh2.pendingArchived['legacy'].values }));
 
+		// 索引和宿主探测同轮发起。较早返回的身份不得让失败、卸载或跨代的卡片提前读取偏好。
+		for (const end of ['loaded', 'failed', 'unmounted', 'restarted']) {
+			const card = makeLoadHost();
+			const S = card.shared;
+			Object.assign(S, { hostGen: 4, negotiated: 'legacy', storeEpoch: 'legacy@4',
+				hostBuild: 'before', legacyBuild: 'before', hostProbeAccepted: 1, hostProbeSeq: 1, hostProbeGen: 4 });
+			card.setDeferHost(true);
+			card.switchTo('web');
+			await tick();
+			check('索引在途时已发出唯一身份探测 ' + end, card.indexQ.length === 1 && card.hostQ.length === 1);
+			if (!card.hostQ.length) continue;
+			card.hostQ[0].res('early');
+			await tick();
+			check('等待索引时不接纳身份、不读偏好 ' + end, S.hostBuild === 'before' && card.prefsQ.length === 0);
+			if (end === 'unmounted') card.switchTo('desktop');
+			if (end === 'restarted') S.hostGen++;
+			card.indexQ[0].res(end === 'failed' ? null : { lines: [] });
+			await tick();
+			if (end === 'restarted') {
+				check('等待索引时换宿主，旧协议须重新探测', S.hostBuild === 'before' && card.hostQ.length === 2 && !card.prefsQ.length);
+				card.hostQ[1]?.res('current');
+				await tick();
+			}
+			const valid = end === 'loaded' || end === 'restarted';
+			check('索引结算后只接纳当前卡与当前代 ' + end, S.hostBuild === (valid ? end === 'loaded' ? 'early' : 'current' : 'before') &&
+				card.prefsQ.length === (valid ? 1 : 0) && !card.armed.warm);
+			card.switchTo('desktop');
+		}
 		// 2.5.12n 两张卡共用一轮探测：先到的有效结论要能被采纳（6.2sol 第四十五批复核 P2-2）
 		{
 			const sharedP = makeSharedPrefs();
@@ -2032,16 +2095,16 @@ async function withWarmup(fn) {
 		check('装载提交清掉装载期间编辑表', W30.editsInLoadRef.current === null);
 
 		// 2.5.59 开关展示/取反用「最新待确认值优先」的共用入口（6.2sol 第二十九批复核 5）
-		const runToggleValue = (prefs0, shared0) => new Function('wvPrefsRef', 'webPrefsShared',
-			allowedSrc + '\nreturn webVoiceToggleValue;')({ current: { ...prefs0 } }, shared0)();
+		const runToggleValue = (prefs0, shared0) => new Function('wvPrefsRef', 'webPrefsShared', 'wvLoadedRef',
+			allowedSrc + '\nreturn webVoiceToggleValue;')({ current: { ...prefs0 } }, shared0, { current: true })();
 		const enabling = { pendingValues: { enabled: true }, lastSaved: { enabled: false } };
 		check('待确认的开启可显示，但不能让已关的自动语音开口',
 			runToggleValue({ enabled: false }, enabling) === true && runVoiceEnabled({ enabled: true }, enabling) === false);
 		check('待确认的关优先于已确认的开', runToggleValue({ enabled: true }, { pendingValues: { enabled: false }, lastSaved: { enabled: true } }) === false);
 		check('无待确认值时用已确认快照', runToggleValue({ enabled: false }, { lastSaved: { enabled: true } }) === true);
-		check('共享没有信息时用本卡值', runToggleValue({ enabled: true }, {}) === true);
+		check('本卡装载成功且共享没有信息时用本卡值', runToggleValue({ enabled: true }, {}) === true);
 		check('菜单翻转走共用入口（连点两次不会都写开）',
-			/web-voice-toggle"\) \{\n\t\t\t\t\/\*[^\n]*\*\/\n\t\t\t\ttoggleWebVoice\(\);/.test(client) &&
+			/web-voice-toggle"\) \{[^{}]*?toggleWebVoice\(\);/.test(client) &&
 			!/const next = !webVoiceEnabled\(\);/.test(client));
 
 		// 2.5.60 装载前被后续确认覆盖的草稿不许再叠回本卡（6.2sol 第三十批复核 4）

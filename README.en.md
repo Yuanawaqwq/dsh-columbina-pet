@@ -11,7 +11,7 @@ Four sprite sets · 77 official voice lines in three languages · Weather report
 <p><a href="README.md">中文</a> | <strong>English</strong> | <a href="README.ja.md">日本語</a></p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-a98cc9.svg)](LICENSE)
-![DSH](https://img.shields.io/badge/DSH-0.2.x%20%7C%200.3.0--rc.5-a98cc9.svg)
+![DSH](https://img.shields.io/badge/DSH-0.2.x%20%7C%200.3.0--rc.5%20%7C%200.4.0--rc.2-a98cc9.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-a98cc9.svg)
 
 <br />
@@ -55,6 +55,14 @@ Let me put the expectations up front:
 ## Release notes
 
 > Version-by-version details live in [CHANGELOG.md](./CHANGELOG.md); downloadable packages are on [Releases](https://github.com/Yuanawaqwq/dsh-columbina-pet/releases). Recent releases get a section here explaining **what changed and whether you need to touch your settings**.
+
+### 1.3.3
+
+Adds support for DeepSeek Harness **0.4.0-rc.1 and 0.4.0-rc.2**. Quit DSH completely, reopen it and refresh any open web pages. Your preferences and voice pack carry over.
+
+- Small pointer movements accumulate while dragging. Pets bounce once per continuous contact and can bounce again after separating.
+- Desktop pets share a cursor sample and check their own bounds. Web pets share an in-flight voice index request. AI whispers stay silent.
+- Each desktop page loads the voice defaults once. On failure, it retries up to twice while visible.
 
 ### 1.3.2
 
@@ -252,8 +260,10 @@ Right-click the pet and choose **Usage center**. Drag either panel by its title 
 
 | Item | Requirement |
 | --- | --- |
-| DSH | Release candidates tested in isolation include 0.2.0-rc.1–rc.2, 0.2.1-rc.1–rc.5, 0.2.2-rc.1–rc.5, 0.3.0-rc.1–rc.5 |
-| Node.js | ≥ 22.12 |
+| DSH | Release candidates accepted by the version check include 0.2.0-rc.1–rc.2, 0.2.1-rc.1–rc.5, 0.2.2-rc.1–rc.5, 0.3.0-rc.1–rc.5, 0.4.0-rc.1–rc.2 |
+| Installations tested in this round | 0.3.0-rc.5 / 0.4.0-rc.1 / 0.4.0-rc.2 |
+| Earlier releases | The existing 0.2.x range starts at 0.2.0-rc.1. DSH may accept additional alpha builds when matching prereleases. The row above lists the RCs tested in isolation. |
+| Node.js | ≥ 22.12 for the plugin. The standalone DSH 0.4.0-rc.2 CLI requires Node.js ^24.22.3 or ≥ 26.13.1 |
 | OS | Windows / macOS / Linux |
 | Electron | 43.3.0 (downloaded automatically on first run, or manually `node scripts/ensure-electron.mjs`) |
 
@@ -326,7 +336,7 @@ The host supports an external asset root at `~/.dsh/columbina-pet/assets`: a fil
 
 **④ Choose how you install**
 
-- Plugin marketplace / `npm i dsh-columbina-pet`: downloads only the tarball (148 MB), without the git history
+- Plugin marketplace / `npm i dsh-columbina-pet`: downloads only the tarball (149 MB), without the git history
 - `git clone` from source: the repository carries the full history and is bigger than the tarball; you also have to pull upgrades yourself
 - On upgrade npm fetches the whole package again (much faster on a local cache hit), so externalizing the assets pays off most if you upgrade often
 
@@ -334,7 +344,7 @@ The host supports an external asset root at `~/.dsh/columbina-pet/assets`: a fil
 
 > ℹ️ **It can coexist with upstream `dsh-pet`** (since 1.0.4): this plugin's route prefix, bridge scheme, user directory and session identity have all moved into the `dsh-columbina-pet*` namespace, so it no longer competes with upstream for `/dsh-pet-7340`. For compatibility with old bookmarks it still tries to register the old prefix, and silently skips it when upstream has claimed it.
 
-> 📦 **The first install takes a while**: the package contains the animation videos of four 2D live sprite sets, and the tarball is about 148 MB (about 161 MB unpacked). Taking a few minutes to pull from GitHub or npm is normal, so do not cancel midway; after installing you still have to **quit DSH completely and start it again** before the pet runs the new code.
+> 📦 **The first install takes a while**: the package contains the animation videos of four 2D live sprite sets, and the tarball is about 149 MB (about 163 MB unpacked). Taking a few minutes to pull from GitHub or npm is normal, so do not cancel midway; after installing you still have to **quit DSH completely and start it again** before the pet runs the new code.
 
 ### Install through the DSH plugin manager (recommended)
 
@@ -365,7 +375,7 @@ Then add it to the profile's `package.json`:
 ```jsonc
 {
   "dependencies": {
-    "dsh-columbina-pet": "^1.3.2"
+    "dsh-columbina-pet": "^1.3.3"
   },
   "dsh": {
     "profile": {
@@ -380,14 +390,14 @@ Then add it to the profile's `package.json`:
 
 **Quit DSH completely and start it again** (closing the window or refreshing the page does not count as a restart).
 
-### Install from npm (1.3.2)
+### Install from npm
 
 ```bash
 cd ~/.dsh/profiles/<你的 profile>
-npm install dsh-columbina-pet@1.3.2
+npm install dsh-columbina-pet@1.3.3
 ```
 
-> On DSH 0.3.0-rc.5, pnpm may flag peer dependencies supplied by the host and web runtime. Check the install exit code and plugin status after restarting. If the plugin fails to load, check the specific error.
+> On DSH 0.3.0-rc.5, 0.4.0-rc.1, and 0.4.0-rc.2, pnpm may flag peer dependencies supplied by the host and web runtime. Check the installation exit code. After a full restart, verify the expected `activatedVersion` and confirm that `hostModulesSha256` matches `activatedHostModulesSha256`. If the plugin fails to load, check the specific error.
 
 Once it is installed, add `dsh-columbina-pet` to the profile's `dsh.profile.bundles` the same way, then **quit DSH completely and open it again**.
 
@@ -407,7 +417,7 @@ npm install file:C:\path\to\dsh-columbina-pet
 npm install file:/path/to/dsh-columbina-pet
 ```
 
-> Note: the repository ships about 147 MB of 2D sprite-set motion assets (the voice pack is external and is not in the repo; the sprites still use the original 1.1.11 assets with no lossy compression), the npm tarball is about 148 MB and about 161 MB unpacked. If you want to slim it down yourself, run `node scripts/shrink-webm.mjs`: it re-encodes to VP9+alpha, and at crf 24 we measured 143.4 MB → 87.3 MB, with a mean first-frame RGB difference of 0.5/255 and a maximum transparent-edge difference of 4/255 — you cannot see the difference. A direct connection to the registry can be slow from mainland China; when the network is poor, prefer GitHub or the Release attachments, or use the mirror recipe below to speed things up.
+> Note: the repository ships about 147 MB of 2D sprite-set motion assets (the voice pack is external and is not in the repo; the sprites still use the original 1.1.11 assets with no lossy compression), the npm tarball is about 149 MB and about 163 MB unpacked. If you want to slim it down yourself, run `node scripts/shrink-webm.mjs`: it re-encodes to VP9+alpha, and at crf 24 we measured 143.4 MB → 87.3 MB, with a mean first-frame RGB difference of 0.5/255 and a maximum transparent-edge difference of 4/255 — you cannot see the difference. A direct connection to the registry can be slow from mainland China; when the network is poor, prefer GitHub or the Release attachments, or use the mirror recipe below to speed things up.
 
 ### Faster networking in mainland China (optional)
 
@@ -517,7 +527,7 @@ The port changes every time DSH starts; how to write it is covered in "Health ch
 
 ### The first install is very slow / seems stuck
 
-- The tarball is about 148 MB (about 161 MB unpacked); a few minutes is normal, **do not cancel midway** — cancelling leaves you with half a `node_modules`.
+- The tarball is about 149 MB (about 163 MB unpacked); a few minutes is normal, **do not cancel midway** — cancelling leaves you with half a `node_modules`.
 - Leave at least 400 MB of disk space; a proxy or corporate network may block the npm registry.
 - Truly stuck: delete `node_modules/dsh-columbina-pet` and install it once more (the other dependencies stay as they are).
 
@@ -643,7 +653,7 @@ Voice is a **classic script sidecar**: `runtime/electron-helper/voice/voice.js`,
 
 - Voice index: `runtime/electron-helper/voice/voice-index.js` (`window.__COLUMBINA_VOICE`, holding the line table, semantic phrases, the four skins and the meme tags).
 - Audio: external, at `~/.dsh/columbina-pet/voice/official/<lang>/<file>.ogg` (77 lines × three languages, downloaded on first launch; the bundled `runtime/electron-helper/voice/official` is excluded from the npm package). The 94 clip segments live in `runtime/electron-helper/voice/clips/`.
-- Settings mirror: `runtime/electron-helper/voice/voice-settings.js` is a static copy of the defaults; adjustments made in the menu are also written to the browser's `localStorage` (key `columbina-voice-local-v1`).
+- Each desktop window loads the defaults in `runtime/electron-helper/voice/voice-settings.js` once, with up to two retries on failure. Reload the pet page to pick up edits to this file. Menu changes are stored in browser `localStorage` under `columbina-voice-local-v1`. Newer local preferences take priority.
 - To add a line: add an entry under `lines` / `menu` in `voice-index.js`, drop the audio into the matching language directory, and restart the pet. Menu labels map to line indices, so if you change a label, change `menu` with it.
 - To swap the character: replace the four sets of `webm` motions, `assets/memes`, `voice/official/*` and `voice-index.js`, then change the name and persona in `assets/config.jsonc` to your own character.
 

@@ -44,6 +44,8 @@ interface HelperOptions {
     restartDelayMs?: number;
     /** bridge 协议处理器：renderer 的每条请求（配置/余额/碎碎念/素材等）都经它应答 */
     bridgeHandler?: BridgeHandler;
+    /** 当前 child 退出（或 spawn error 清掉 child）后的身份通知；退避重启仍由实例自己完成 */
+    onExit?: () => void;
 }
 type Logger = {
     info?: (...args: unknown[]) => void;
@@ -132,6 +134,10 @@ export declare class HelperProcess {
     readonly logger: Logger;
     private child?;
     private stopping;
+    /** 退出中的旧 child 在等待预算（超时 + 宽限）结束后仍存活：保持 retiring，阻止新建直到 exit 回调释放 */
+    private retiring;
+    private retiringChild?;
+    private stopPromise?;
     private restartTimer?;
     /** 连续崩溃计数（稳定运行 ≥3 分钟清零；达上限触发熔断） */
     private restartFailures;
@@ -141,6 +147,12 @@ export declare class HelperProcess {
     private stdoutBuffer;
     constructor(options?: HelperOptions, logger?: Logger);
     start(): import('node:child_process').ChildProcess | undefined;
+    /** 接管 child 的事件（真实 spawn 与测试假 child 共用；只按身份回调当前 child） */
+    private adoptChild;
+    /** 只读：当前 child 是否真实存活（无 pid 的 spawn error、已落 exitCode/signalCode 都不算；close 不算） */
+    hasLiveChild(): boolean;
+    private clearRestartTimer;
+    private releaseRetiring;
     /** stdout 按行缓冲：`dsh-pet-bridge:` 前缀整行 = 协议请求，其余 = 日志行 */
     private onStdoutChunk;
     /** 处理一条协议请求：交给宿主 bridgeHandler，结果按 id POST 回 main.js 的回调服务器
@@ -158,10 +170,14 @@ export declare class HelperProcess {
      * 还没消失、新窗口（新大小）已经画出来，桌面上就短暂出现"两只宠物"。
      *   ① 先置 `stopping`（由 stop() 完成）：守护逻辑不得把这次主动停止误判成崩溃去自动重启；
      *   ② 只等 `exit`，**不等 `close`**：stdio 管道关闭远早于进程真正退出（实测 SIGTERM 后 ~10ms 就触发）；
-     *   ③ 超时（默认 3s）升级 SIGKILL；SIGKILL 后再给 1s 宽限，仍未退出就放弃等待——
-     *      配置保存绝不能因为一个退不掉的子进程而被无限挂住。
+     *   ③ 超时（默认 3s）升级 SIGKILL；SIGKILL 后再给 1s 宽限，到点只结束本次等待——
+     *      配置保存绝不能因为一个退不掉的子进程而被无限挂住；
+     *   ④ 等待结束后再查真实退出：仍活则留在 `retiring` 阻止新建，直到 exit 回调按身份释放；
+     *   ⑤ 退出中的实例复用同一个停止任务（同一 Promise），不重复发 quit/kill；`stopping` 期间 start() 不复活。
+     *   无 pid 的 spawn error 由 error/立即退出分支结束等待，不会永久卡住。
      */
     stopAndWait(reason?: string, timeoutMs?: number): Promise<void>;
+    private runStop;
     private scheduleRestart;
     /** 退避基值：DSH_PET_RESTART_BASE_MS（ms，>0）可调，默认 750。 */
     private resolveRestartBaseMs;

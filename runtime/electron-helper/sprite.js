@@ -222,7 +222,6 @@ class PetSprite {
     this.el.appendChild(this.tip);
     this.el.appendChild(stage);
     rootEl.appendChild(this.el);
-    this.position();
 
     // 事件（与浏览器同一套：pointerdown/move、click、window pointerup/cancel）
     const ac = new AbortController();
@@ -269,13 +268,16 @@ class PetSprite {
     );
 
     // 宠物间碰撞（跨窗 broker）：订阅其它宠物状态广播（碰撞检测用）+ 「被撞」事件 → onDeskHit。
-    // 注意：退订由窗口销毁自然回收（webContents 销毁后 ipc 事件不再派发），无需显式取消。
+    // 订阅注销器：preload 返回只移除自身监听的函数；dispose 主动撤（替身桥/旧桥没有返回值时记为 null）。
+    this.bridgeUnsub = [];
+    this.disposed = false;
     this.others = {}; // petId -> {x,y,vx,vy,size,bottomPad}（其它宠物的最新状态，来自主进程广播）
     this.throwState = null; // 飞行中的实时状态（被撞查询 / 其它窗碰撞检测时上报用）
     this.pressScoreFired = false; // 按下瞬间已触发过积分（pointerdown 即触发；click 据此不重复弹，同浏览器）
     this.lastFlightReport = 0;
-    if (window.petBridge && window.petBridge.onFlightStates) {
-      window.petBridge.onFlightStates((states) => {
+    if (window.petBridge && typeof window.petBridge.onFlightStates === 'function') {
+      const offStates = window.petBridge.onFlightStates((states) => {
+        if (this.disposed) return;
         if (!states || typeof states !== 'object') return;
         const next = {};
         for (const pid of Object.keys(states)) {
@@ -293,15 +295,36 @@ class PetSprite {
         }
         this.others = next;
       });
-      window.petBridge.onPetHit((payload) => {
+      if (typeof offStates === 'function') this.bridgeUnsub.push(offStates);
+    }
+    if (window.petBridge && typeof window.petBridge.onPetHit === 'function') {
+      const offHit = window.petBridge.onPetHit((payload) => {
+        if (this.disposed) return;
         const vx = Number(payload && payload.vx);
         const vy = Number(payload && payload.vy);
+        // 自己提交的回弹只属于当时那次飞行。按下、开菜单、再次抛出都会令旧令牌失效。
+        if (payload?.token !== undefined && (!this.throwState || payload.token !== this.throwToken)) return;
         if (Number.isFinite(vx) && Number.isFinite(vy)) this.onDeskHit(toLocal(vx), toLocal(vy));
       });
+      if (typeof offHit === 'function') this.bridgeUnsub.push(offHit);
     }
+    // 首次定位放在订阅装好之后：onFlightStates 会作废预载的边界缓存（为重绑/页面重建兜底），
+    // 若先 position() 再订阅，首帧 setBounds 会被作废成「发两次同样的边界」。
+    this.position();
   }
 
   dispose() {
+    this.disposed = true;
+    // 老替身/测试用 Object.create(PetSprite.prototype) 手填字段构造，没经过构造函数：容错为无注销器
+    const unsubs = Array.isArray(this.bridgeUnsub) ? this.bridgeUnsub : [];
+    for (const off of unsubs) {
+      try {
+        if (typeof off === 'function') off();
+      } catch (e) {
+        // 注销失败不能中断后续清理
+      }
+    }
+    this.bridgeUnsub = [];
     this.ac.abort();
     this.pending?.clear();
     this.pending = null;
@@ -313,6 +336,8 @@ class PetSprite {
     if (this.bubbleTimer !== null) window.clearTimeout(this.bubbleTimer);
     if (this.whisperTimer !== null) window.clearTimeout(this.whisperTimer);
     if (this.workTimer !== null) window.clearTimeout(this.workTimer);
+    if (this.poseTimer !== null) window.clearTimeout(this.poseTimer);
+    this.poseTimer = null;
     if (this.chatClose) {
       this.chatClose();
       this.chatClose = null;
@@ -960,6 +985,8 @@ class PetSprite {
   startDragFollow() {
     if (this.dragFollow !== null) return;
     const token = ++this.dragFollowToken;
+    // 每次拖动从当前窗口起步。保留小数，避免把 sendBounds 取整后的 this.pos 逐帧带回弹簧。
+    let { x, y } = this.pos;
     let last = performance.now();
     const step = () => {
       if (this.dragFollowToken !== token) return;
@@ -972,10 +999,10 @@ class PetSprite {
       const dt = Math.min((now - last) / 1000, 1 / 30);
       last = now;
       const vel = this.dragVel;
-      let x = this.pos.x;
-      let y = this.pos.y;
-      // [patch] 跟手强度不跟 throwPower 走：关物理后它是 0.02，宠物几乎不跟手
-      const followK = Math.max(0.9, Number(this.physics.throwPower) || 0);
+      // 关闭物理时也保持跟手。大倍率遇长帧时，单步阻尼最多抵消原速度，避免反向发散。
+      // 只限本帧的跟随强度，松手仍按配置抛掷。同一时间戳不推进弹簧。
+      const power = Math.max(0.9, Number(this.physics.throwPower) || 0);
+      const followK = dt > 0 ? Math.min(power, 1 / (S.SPRING_C * dt)) : 0;
       vel.vx = S.springStep(vel.vx, x, target.x, dt, followK);
       vel.vy = S.springStep(vel.vy, y, target.y, dt, followK);
       x += vel.vx * dt;
@@ -995,7 +1022,11 @@ class PetSprite {
       cancelAnimationFrame(this.throwRef);
       this.throwRef = null;
     }
+    const wasFlying = this.throwState !== null && (this.throwState.vx !== 0 || this.throwState.vy !== 0);
     this.throwState = null;
+    // 空中定格（点击/菜单/回家/被抓）：最后一条逐帧上报还带着非零速度，补一条冻结位置零速终态，
+    // 否则其它窗仍会把停住的它当成飞行中的碰撞源。已销毁/从未飞/末值已是零速时不补。
+    if (wasFlying && !this.disposed) this.sendBounds(this.pos.x, this.pos.y);
   }
 
   /** 抛掷驱动：重力 + 边缘反弹 + 落地摩擦，落定后写入 customPos */
@@ -1016,6 +1047,9 @@ class PetSprite {
     const lockScreen = this.confineToScreen ? S.screenOfBox(this.throwSpaceOf(), px, py) : -1;
     const token = ++this.throwToken;
     let state = { x: px, y: py, vx, vy };
+    this.throwState = state;
+    // 相邻两只同时起飞时，第一帧就可能接触，不能把对方当成静止目标。
+    if (this.physics.petCollision) this.sendBounds(px, py);
     let last = performance.now();
     let prevGrounded = false; // 落地 Q 弹：只在空中→地面转换帧触发一次
     const step = () => {
@@ -1049,7 +1083,9 @@ class PetSprite {
         });
         this.lastFlightReport = now;
       }
-      // 宠物间碰撞（仅 petCollision 开启）：飞行中的自己撞到其它宠物 → 动量弹开
+      // 同一 sender 的位置先到主进程，随后才可按两只宠物最新的身体框判定接触。
+      this.sendBounds(res.x, res.y);
+      // 只提交候选冲量，两个窗口统一在收到 pet:hit 后应用。
       if (this.physics && this.physics.petCollision) {
         const myBody = S.bodyPixelBox({ x: state.x, y: state.y, size: this.size, bottomPad: this.bottomPad });
         for (const pid of Object.keys(this.others)) {
@@ -1062,19 +1098,13 @@ class PetSprite {
             { x: o.x, y: o.y, vx: o.vx, vy: o.vy, size: o.size },
           );
           if (hit) {
-            // 飞行方：按动量结果继续弹开；被撞方：主进程转发给目标窗口 → 目标窗 startThrow
-            state.vx = hit.fvx;
-            state.vy = hit.fvy;
-            this.throwState = state;
-            if (window.petBridge && window.petBridge.reportCollide) {
-              // 被撞方初速同为 broker 物理像素协议：×scale（§3.5 收口）
-              window.petBridge.reportCollide(pid, toScreen(hit.hvx), toScreen(hit.hvy));
-            }
-            break; // 一帧只处理一次碰撞（避免连锁触发抖动）
+            const sent = window.petBridge?.reportCollide?.(pid, toScreen(hit.hvx), toScreen(hit.hvy), {
+              vx: toScreen(hit.fvx), vy: toScreen(hit.fvy), token,
+            });
+            if (sent !== false) break; // 已在等待的接触不挡住第三只宠物
           }
         }
       }
-      this.sendBounds(res.x, res.y);
       // 落地 Q 弹：只在空中→地面转换帧触发一次，力度随冲击速度（轻落 0.8 ~ 重砸 0.55）。
       // 「地面」是**当前所在屏**的底边——多屏各有各的地面高度
       const curBounds = sp.bounds[res.screen] || sp.bounds[0];
@@ -1085,10 +1115,14 @@ class PetSprite {
       }
       prevGrounded = grounded;
       if (res.atRest) {
+        const hadSpeed = state.vx !== 0 || state.vy !== 0;
         this.throwRef = null;
         this.throwState = null;
         this.customPos = { rx: (this.pos.x + this.halfW) / VIEW.w, ry: (this.pos.y + this.halfH) / VIEW.h };
         window.__dshPetDebug.lastDragRelease = { x: this.pos.x, y: this.pos.y };
+        // 自然落地帧的 sendBounds 先于 atRest 清理：横向余速（< REST_VX）还留在那一帧的上报里。
+        // 落定后若末条仍带非零速度，补一条冻结位置零速终态；落地帧本来已是零速则不补。
+        if (hadSpeed && !this.disposed) this.sendBounds(res.x, res.y);
         return;
       }
       this.throwRef = requestAnimationFrame(step);
@@ -1194,11 +1228,14 @@ class PetSprite {
     this.startThrow(this.pos.x, this.pos.y, v.vx, v.vy);
   }
 
-  /** 被撞回调（跨窗碰撞 broker 转发）：停当前动作，从落点以新初速抛出去（全复用现有物理） */
+  /** 已在飞行时直接改变积分速度，避免 stopThrow 发出并不存在的中途零速。 */
   onDeskHit(vx, vy) {
-    this.stopMove();
-    this.stopDragFollow();
-    this.stopThrow();
+    if (this.dragState.active || this.menuOpen || this.settingsPanelOpen) return;
+    if (this.throwState) {
+      this.throwState.vx = vx;
+      this.throwState.vy = vy;
+      return;
+    }
     this.startThrow(this.pos.x, this.pos.y, vx, vy);
   }
 
@@ -1964,14 +2001,70 @@ class PetSprite {
   // 一次性建的——就地增删窗口既改不了磁盘配置（宿主下次重载它又回来），也改不了窗口数量。
   // 与 reloadDesktop 同一处境：选"仅网页/都不"时本进程就会在重载中被换掉，响应可能永远不回
   // （宿主杀进程时回调地址已失效），故不 await、不重试，失败只记日志。
+  // B4：沿用宿主真实失败判断（与 lib/client.js writeMerged 对齐）：HTTP 2xx、JSON 可解析、不是
+  // ok:false、且返回的合并配置里目标宠物确实为请求的 display。只报告宿主已确认的事实，绝不
+  // 自行修改本地 sprite.pet.display：desktop↔both 的原地更新由主进程的 display-update（B3）应用，
+  // 其余变更由宿主重启助手生效（本页被换掉）。诊断只含 pet id / display / 短类别，不带路径或响应正文。
   setPetDisplay(display) {
-    if (!display) return;
-    fetch(BASE + '/pet-display', {
+    if (!display) return Promise.resolve(false);
+    const petId = this.pet && this.pet.id !== undefined && this.pet.id !== null ? String(this.pet.id) : '';
+    const note = (ok, reason) => {
+      try {
+        const dbg = window.__dshPetDebug || (window.__dshPetDebug = {});
+        dbg.lastDisplayRequest = { id: petId, display: String(display), ok, reason };
+        if (!ok) console.warn('[dsh-pet] 显示位置切换未确认（不能假定已生效） pet=' + petId + ' display=' + display + ' reason=' + reason);
+      } catch {
+        /* 诊断失败不影响请求本身 */
+      }
+    };
+    return fetch(BASE + '/pet-display', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: this.pet.id, display, source: 'desktop-menu' }),
-    }).catch((e) => {
-      console.warn('[dsh-pet] 显示位置请求失败（宿主不可达？）', e);
+      body: JSON.stringify({ id: petId, display, source: 'desktop-menu' }),
+    }).then(async (res) => {
+      if (!res || !res.ok) {
+        note(false, 'http-' + (res && Number.isFinite(Number(res.status)) ? res.status : 'unknown'));
+        return false;
+      }
+      let merged;
+      try {
+        merged = await res.json();
+      } catch {
+        note(false, 'unparsable');
+        return false;
+      }
+      if (!merged || typeof merged !== 'object' || Array.isArray(merged)) {
+        note(false, 'bad-response');
+        return false;
+      }
+      if (merged.ok === false) {
+        const r = typeof merged.reason === 'string' && /^[a-z0-9-]{1,40}$/i.test(merged.reason) ? merged.reason : 'rejected';
+        note(false, r);
+        return false;
+      }
+      let found = null;
+      for (const conf of Object.values(merged)) {
+        const list = conf && Array.isArray(conf.pets) ? conf.pets : [];
+        const hit = list.find((p) => p && String(p.id) === petId);
+        if (hit) {
+          found = hit;
+          break;
+        }
+      }
+      if (!found) {
+        note(false, 'target-missing');
+        return false;
+      }
+      if (String(found.display) !== String(display)) {
+        note(false, 'value-mismatch');
+        return false;
+      }
+      note(true, '');
+      return true;
+    }).catch(() => {
+      // 网络失败或宿主重启时回调断开：都证明不了配置已改，保持原显示状态并由宿主接管恢复。
+      note(false, 'network');
+      return false;
     });
   }
 
@@ -1987,29 +2080,80 @@ class PetSprite {
     const next = on
       ? { gravity: 0, restitution: 0, groundFriction: 8, ceilingBounce: false, throwPower: 0.02, petCollision: false }
       : { gravity: 1400, restitution: 0.78, groundFriction: 2.5, ceilingBounce: true, throwPower: 1, petCollision: false };
+    const petId = this.pet && this.pet.id !== undefined && this.pet.id !== null ? String(this.pet.id) : '';
+    const note = (ok, reason) => {
+      try {
+        const dbg = window.__dshPetDebug || (window.__dshPetDebug = {});
+        dbg.lastPhysicsRequest = { ok, reason };
+        if (!ok) console.warn('[dsh-pet] 物理开关未生效 reason=' + reason);
+      } catch {
+        /* 忽略诊断异常 */
+      }
+    };
     try {
-      const res = await fetch(BASE + '/config');
-      const all = await res.json();
-      const main = all.main || all;
-      const pets = (main.pets || []).map((p) => ({
+      // B4：显式 no-store。desktop↔both 现在可在本页原地热更新（B3），切换后磁盘上的 display 已变；
+      // 若这里拿到缓存/旧响应再整体 PUT，会把新 display 又写回旧值。display 一律取本次读回的合并配置。
+      const res = await fetch(BASE + '/config', { cache: 'no-store' });
+      if (!res || !res.ok) {
+        note(false, 'config-http-' + (res && Number.isFinite(Number(res.status)) ? res.status : 'unknown'));
+        return false;
+      }
+      let all;
+      try {
+        all = await res.json();
+      } catch {
+        note(false, 'config-unparsable');
+        return false;
+      }
+      if (!all || typeof all !== 'object' || Array.isArray(all)) {
+        note(false, 'config-invalid');
+        return false;
+      }
+      // 当前宠物可能不在 main 条目（文件宠物）：先在本次读回的完整合并里确认它仍在，且拿到它的新 display。
+      let fresh = null;
+      for (const conf of Object.values(all)) {
+        const hit = conf && Array.isArray(conf.pets) ? conf.pets.find((p) => p && String(p.id) === petId) : null;
+        if (hit) {
+          fresh = hit;
+          break;
+        }
+      }
+      if (!fresh) {
+        note(false, 'pet-missing');
+        return false;
+      }
+      const main = all.main && typeof all.main === 'object' && !Array.isArray(all.main) ? all.main : all;
+      const pets = (Array.isArray(main.pets) ? main.pets : []).map((p) => ({
         id: p.id,
         name: p.name,
         size: p.size,
         balanceEnabled: !!p.balanceEnabled,
-        display: p.display,
+        display: p.display, // 来自刚读回的配置；不用 this.pet.display 覆盖
         position: p.position,
         whisperEnabled: !!p.whisperEnabled,
         workStatusEnabled: !!p.workStatusEnabled,
         fixedEnabled: !!p.fixedEnabled,
       }));
+      const mine = pets.find((p) => String(p.id) === petId);
+      // 本窗宠物在 main 里：写回的 display 必须与合并结果里该宠的新值一致，否则宁可不写。
+      if (mine && String(mine.display) !== String(fresh.display)) {
+        note(false, 'display-mismatch');
+        return false;
+      }
       const put = await fetch(BASE + '/config', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ pets, physics: next }),
       });
-      if (!put.ok) console.warn('[dsh-pet] 物理开关写入失败', put.status, await put.text());
-    } catch (e) {
-      console.warn('[dsh-pet] 物理开关请求异常', e);
+      if (!put || !put.ok) {
+        note(false, 'put-http-' + (put && Number.isFinite(Number(put.status)) ? put.status : 'unknown'));
+        return false;
+      }
+      note(true, '');
+      return true;
+    } catch {
+      note(false, 'network');
+      return false;
     }
   }
 

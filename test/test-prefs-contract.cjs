@@ -28,7 +28,7 @@ async function readAndCommit() {
 function applyNegotiatedForTest(res, genAt) {
 	return webCommitPrefsSnapshot({ ...res, genAtFetch: genAt ?? res.genAtFetch }, { source: "background" }).accepted === true;
 }
-return { webFetchPrefs: readAndCommit, webFetchPrefsRaw: webFetchPrefs, webCommitPrefsSnapshot, webSavePrefs, webNegotiatePrefs,
+return { webHostIdentity, webProbePrefsHost, webFetchPrefs: readAndCommit, webFetchPrefsRaw: webFetchPrefs, webCommitPrefsSnapshot, webSavePrefs, webNegotiatePrefs,
 	webApplyNegotiatedSnapshot: applyNegotiatedForTest, webCommitEmptyStore, webRestoreArchivedDrafts, webArchivedDraftCount,
 	webRestoredPendingPatch, webRestoredPendingCount, webPrefsShared, webPrefsStatusText, webPrefsNotify, webSetNegotiated,
 	webPrefsAdoptIdentity, webPrefsListeners, WEB_PREFS_SAVE_TIMEOUT_MS };`)(
@@ -1084,11 +1084,65 @@ deadline.arm(20000, 'prefs-contract 用例（有 Promise 没结算）');
 			const foreign = await m.webSavePrefs({ enabled: false }, 2, 1, true);
 			check('异域确认不回写快照或推进版本', posts === 1 && foreign.hostChanged === true && S.rev === 1 && S.storeEpoch === 'se-a');
 		}
+		for (const [name, response, expected] of [
+			['旧宿主诊断失败但已激活', { ok: true, json: async () => ({ ok: false, activatedBuildSha256: 'A', buildSha256: 'B' }) }, 'A'],
+			['老版只有入口指纹', { ok: true, json: async () => ({ buildSha256: 'B' }) }, 'B'],
+			['激活指纹不可读', { ok: true, json: async () => ({ activatedBuildSha256: null }) }, null],
+			['非成功响应', { ok: false, json: async () => ({ activatedBuildSha256: 'A' }) }, null],
+			['损坏正文', { ok: true, json: async () => JSON.parse('{') }, null],
+			['断连', null, null]
+		]) {
+			const requests = [];
+			const m = makeMod(async (u, opts) => {
+				requests.push([u, opts.cache, opts.method || 'GET']);
+				if (!response) throw new Error('offline');
+				return response;
+			});
+			const actual = await m.webHostIdentity();
+			check('轻量查询兼容或安全失败，' + name, actual === expected && requests.length === 1 &&
+				requests[0].join() === '/api/healthz?identity=1,no-store,GET');
+		}
+		for (const stage of ['headers', 'body']) {
+			let timer, timeout, signal, cleared = 0;
+			const wait = Promise.withResolvers();
+			const reached = Promise.withResolvers();
+			const m = makeMod(async (u, opts) => {
+				signal = opts.signal;
+				if (stage === 'headers') { reached.resolve(); return wait.promise; }
+				return { ok: true, json() { reached.resolve(); return wait.promise; } };
+			}, { setTimeout(fn, ms) { timer = fn; timeout = ms; return 1; }, clearTimeout() { cleared++; } });
+			const pending = m.webHostIdentity();
+			await reached.promise;
+			timer();
+			const result = await pending;
+			wait.resolve(stage === 'headers' ? { ok: true, json: async () => ({ activatedBuildSha256: 'late' }) } :
+				{ activatedBuildSha256: 'late' });
+			check('忽略 abort 仍按时结束身份查询 ' + stage, result === null && timeout === 1200 && signal.aborted && cleared === 1);
+		}
+		{
+			const requests = [];
+			const m = makeMod(async (u, opts) => {
+				requests.push(opts.method || 'GET');
+				return { ok: true, json: async () => ({ activatedBuildSha256: null }) };
+			});
+			const s = m.webPrefsShared;
+			Object.assign(s, { negotiated: 'legacy', hostBuild: 'A', legacyBuild: 'A', autoPaused: true });
+			s.pendingValues.enabled = false;
+			const valid = await m.webProbePrefsHost(() => true);
+			check('旧协议无新证明时探测两次后退出，保留草稿与暂停', !valid && requests.join() === 'GET,GET' &&
+				s.hostBuild === 'A' && s.pendingValues.enabled === false && s.autoPaused);
+		}
 		{
 			let build = 'build-A';
+			const probes = [];
 			const m = makeMod(async u => {
-				if (u.endsWith('/healthz')) return { ok: true, json: async () => ({ activatedBuildSha256: build }) };
-				if (u.endsWith('/voice-prefs-v2')) return { ok: false, status: 404 };
+				const url = new URL(u, 'http://fixture.invalid');
+				if (url.pathname === '/api/healthz') {
+					probes.push(url.searchParams.get('identity'));
+					return { ok: true, json: async () => ({ activatedBuildSha256: build }) };
+				}
+				if (url.pathname === '/api/voice-prefs-v2') return { ok: false, status: 404 };
+				if (url.pathname !== '/api/voice-prefs') throw new Error('Unexpected route ' + u);
 				build = 'build-B';
 				return { ok: true, json: async () => ({ enabled: true, voiceLang: 'en' }) };
 			});
@@ -1097,7 +1151,9 @@ deadline.arm(20000, 'prefs-contract 用例（有 Promise 没结算）');
 				storeEpoch: 'legacy@2', lastSavedStore: 'legacy@2', lastSaved: { enabled: true, voiceLang: 'ja' } });
 			S.pendingValues.enabled = false;
 			S.pendingStore.enabled = 'legacy@2';
+			check('旧协议读取前有独立宿主证明', await m.webProbePrefsHost(() => true) && S.hostBuild === 'build-A');
 			const crossed = await m.webFetchPrefsRaw();
+			check('读取前后各发一次轻量查询', probes.join() === '1,1');
 			const refused = m.webCommitPrefsSnapshot(crossed);
 			check('旧协议 GET 期间换宿主，读后核验拒绝跨构建快照', crossed.legacyProofExpired && refused.retry === 'scope' &&
 				S.lastSaved.voiceLang === 'ja' && S.storeEpoch === 'legacy@2' && S.pendingValues.enabled === false);

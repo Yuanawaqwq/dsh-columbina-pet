@@ -14,9 +14,17 @@ function check(name, ok) {
 
 // ---- 1. 执行网页菜单跳转，核对桌面自定义入口----
 {
-	const menuStart = client.indexOf('const webLangLabel =');
+	const menuStart = client.indexOf('const webPatchPrefs =');
 	const web = new Function('setPanelSection', 'setPanelOpen', `
-		const usageCloseRef = {}, WEB_VOICE_API = '/test';
+		const usageCloseRef = {}, WEB_VOICE_API = '/test', writes = [];
+		let allowed = true, restored = 0;
+		const wvLoadEpochRef = { current: 1 }, wvMountedRef = { current: true };
+		const webPrefsShared = { writeSeq: {}, pendingArchived: { s: {} }, pendingStore: {}, pendingValues: {}, hostGen: 1, storeEpoch: 's', rev: 1, lastSavedRev: 1, seq: 1 };
+		const webRestoreArchivedDrafts = store => store === 's' && ++restored;
+		const toggleWebVoice = () => writes.push({ enabled: true });
+		const applyWebSkin = () => writes.push('skin');
+		const triggerWhisper = () => writes.push('whisper'), webTr = String;
+		const webWritePrefs = p => writes.push(p), setWvReady = () => {}, webVoiceToggleValue = () => allowed ? false : null;
 		let usage = null;
 		const openColumbinaUsage = opts => {
 			usage = opts;
@@ -25,16 +33,20 @@ function check(name, ok) {
 		const wvPrefsRef = { current: { menuLang: 'ja', panelLang: 'en' } }, wvIndexRef = {}, webCityRef = {}, animDwellRef = {};
 		const webHm = String, webAnimDwellLabel = String, WEB_ANIM_DWELL_CHOICES = [];
 		const readWebQuiet = () => ({}), readWebVolume = () => ({}), readWebIdle = () => ({});
-		const readWebPower = () => false, webArchivedDraftCount = () => 0;
+		const readWebPower = () => false, webArchivedDraftCount = () => 1;
 		${client.slice(menuStart, client.indexOf('useEffect(', menuStart))}
 		${client.slice(client.indexOf('const handleMenuAction ='), client.indexOf('const handleContextMenu ='))}
-		return { menu: webVoiceBranches(), click: handleMenuAction, usage: () => usage };
+		return {
+			menu: webVoiceBranches(true), click: bindWebMenuAction(), reopen: bindWebMenuAction, shared: webPrefsShared, restored: () => restored,
+			epoch: wvLoadEpochRef, mounted: wvMountedRef, usage: () => usage, writes,
+			lock: () => { allowed = false; return webVoiceBranches(false); }
+		};
 	`);
 	const desktop = new Function('trText', 'hhmmText', 'quietPref', 'mutedPref', 'volumePref',
 		voice.slice(voice.indexOf('function buildQuietBranch('), voice.indexOf('function buildWhisperBranch(')) +
 		'\nreturn [buildVolumeBranch(), buildQuietBranch()];')(String, String, {}, false, 0.5);
 	let section, open;
-	const { menu, click, usage } = web(value => { section = value; }, value => { open = value; });
+	const { menu, click, usage, writes, lock } = web(value => { section = value; }, value => { open = value; });
 	click({ action: 'usage' });
 	check('用量中心跟随面板语言并关闭设置面板', !open && usage()?.language === 'en' && usage().base === '/test');
 	click({ action: 'web-panel', value: 'volume' });
@@ -54,13 +66,48 @@ function check(name, ok) {
 			check(`桌面 ${label} → ${target}`, find(desktop, parent, label)?.__columbinaOpenSettings === target);
 		}
 	}
+	const scale = find(menu, '模型大小', 'x1.25');
+	click(scale);
+	click(find(menu, '语言', '配音').children.find(item => item.label === '日本語'));
+	check('菜单语言与大小各通过统一保存入口写一次', JSON.stringify(writes) === JSON.stringify([{ scale: 1.25 }, { voiceLang: 'ja' }]));
+	const locked = lock(); click(scale);
+	check('无偏好时保留独立音量，旧大小菜单也不能写', writes.length === 2 && locked.some(item => item.label === '音量') && !locked.some(item => item.label === '模型大小'));
+	const other = web(() => {}, () => {});
+	const restore = other.menu.find(item => item.action === 'web-restore-drafts');
+	const controls = [scale, ...find(menu, '语言', '配音').children, find(menu, '语言', '菜单').children[0],
+		find(menu, '语言', '字幕').children[0], { action: 'web-skin', value: 'official' }, { action: 'web-voice-toggle' },
+		{ action: 'web-voice-interval', value: 75 }, restore];
+	other.shared.hostGen++;
+	for (const leaf of controls) other.click(leaf);
+	check('即便同库同值，旧宿主的菜单也不能改偏好、切形象或恢复草稿', !other.writes.length && !other.restored());
+	const beforeEdit = other.reopen();
+	other.shared.seq++;
+	beforeEdit(restore);
+	check('新编辑之后旧菜单不能移入归档草稿', !other.restored());
+	other.reopen()(restore);
+	check('新菜单能恢复当前库的草稿', other.restored() === 1);
+	const beforeReload = other.reopen();
+	other.epoch.current++;
+	beforeReload(scale);
+	const beforeMove = other.reopen();
+	other.shared.storeEpoch = 't';
+	beforeMove(scale);
+	const beforeConflict = other.reopen();
+	other.shared.rev++;
+	beforeConflict(scale);
+	const afterUnmount = other.reopen();
+	other.mounted.current = false;
+	afterUnmount(scale);
+	check('重读、切库、版本先行和卸载都使旧菜单失效', !other.writes.length);
+	// 台词全选与全不选只在设置面板里提供，旧动作不应再有保存或气泡副作用。
+	const fresh = web(() => {}, () => {});
+	fresh.click({ action: 'web-lines-all' });
+	fresh.click({ action: 'web-lines-none' });
+	check('旧的批量台词动作已失效，不写入也不冒气泡', !fresh.writes.length);
 }
 
 // ---- 偏好写入与播放生命周期 ----
-check('偏好统一写入入口：菜单与面板都走 webWritePrefs',
-  (client.match(/webWritePrefs\(/g) || []).length >= 6 &&
-  /const webWritePrefs = \(patch, opts\) => \{/.test(client),
-  'webWritePrefs 调用数 ' + (client.match(/webWritePrefs\(/g) || []).length);
+// 完整面板、开关与宿主 POST 由 test-web-voice-index.cjs 验证。
 // 装载前和装载中的编辑合并由 test-warmup-city.cjs 的真实装载流程验证。
 check('装载只应用合并后的形象，不写回宿主',
   /applyWebSkin\(merged\.skin \|\| "official", \{ persist: false \}\);/.test(client) &&

@@ -15,7 +15,7 @@ function check(name, cond, extra) {
 // 让同一份桌面脚本负责选句、播放、字幕、冷却和自检，只替换外部环境与启动轮询。
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const response = (data, status = 200) => ({ ok: status === 200, status, json: async () => data });
-function desktop(index, bridge = true) {
+function desktop(index, bridge = true, native = true) {
 	const audio = [], captions = [], requests = [], timers = new Map(), nodes = {};
 	let now = Date.now();
 	const sprite = {
@@ -24,20 +24,20 @@ function desktop(index, bridge = true) {
 	};
 	class Audio extends EventTarget {
 		constructor(src) { super(); this.src = src; audio.push(this); }
-		play() { return Promise.resolve(); }
-		fire(type) { this.dispatchEvent(new Event(type)); }
-		pause() { this.paused = true; this.fire('pause'); }
+		play() { this.playCalls = (this.playCalls || 0) + 1; return box.pending || Promise.resolve(); }
+		fire(type) { if (type === 'playing') this.paused = false; this.dispatchEvent(new Event(type)); }
+		pause() { this.paused = true; if (!box.noPauseEvent) this.fire('pause'); }
 	}
 	const box = {
 		Audio, URL, URLSearchParams, sprites: [sprite], BRIDGE: bridge,
 		BASE: 'dsh-columbina-pet-bridge://dsh-columbina-pet/dsh-columbina-pet-7340',
 		location: { search: '?configUrl=http://localhost:3080/prefix/config' },
 		document: Object.assign(new EventTarget(), { getElementById: id => nodes[id] ??= {}, querySelector: () => null }),
-		petWindowVisibility: new EventTarget(),
-		window: { __COLUMBINA_VOICE: index },
+		petWindowVisibility: native ? new EventTarget() : null,
+		window: Object.assign(new EventTarget(), { __COLUMBINA_VOICE: index }),
 		Date: class extends Date { static now() { return now; } },
 		setInterval() {}, clearInterval() {},
-		setTimeout(fn, ms) { timers.set(fn, ms); return fn; },
+		setTimeout(fn, ms) { const id = () => fn(); timers.set(id, ms); return id; },
 		clearTimeout(fn) { timers.delete(fn); },
 		async fetch(url, opts) {
 			requests.push([opts.method || 'GET', url]);
@@ -46,7 +46,11 @@ function desktop(index, bridge = true) {
 	};
 	const boot = voice.indexOf('  // ---------- 启动 ----------');
 	require('node:vm').runInNewContext(voice.slice(0, boot) + `
-		window.test = { assetsFetch, stopAssetsCheck, applySettings, watchReplies,
+		window.test = { assetsFetch, stopAssetsCheck, applySettings, loadSettings, watchReplies,
+			bind: bindScheduledVisibility,
+			scheduleWhisper, lineLocked,
+			quiet: () => { quietPref = { on: true, start: 0, end: 1440 }; },
+			fixRandom: n => { Math.random = () => n; },
 			caption: text => showBubble(text, 3000, true),
 			play: (i, mode) => playLine(lineList[i], true, null, mode),
 			failed: () => Object.keys(failedOfficialFiles).length + Object.keys(failedOfficialAt).length,
@@ -61,6 +65,347 @@ function desktop(index, bridge = true) {
 		},
 		async next() { this.fireTimer(); await flush(); },
 	});
+}
+
+function scheduled(index, { hidden = false, page = false, random = 0.25, native = true, ...settings } = {}) {
+	const d = desktop(index, true, native);
+	d.fixRandom(random);
+	d.applySettings({ enabled: true, intervalSec: 90, lines: [76], voiceLang: 'zh', ...settings }, true);
+	d.document.hidden = page;
+	if (native) d.petWindowVisibility.hidden = hidden;
+	d.watchReplies();
+	d.unbind = d.bind();
+	d.hide = (value, target = d.petWindowVisibility) => {
+		target.hidden = value;
+		target.dispatchEvent(new Event('visibilitychange'));
+	};
+	return d;
+}
+
+function checkDefaults(index) {
+	function page(settings) {
+		const d = scheduled(index, { enabled: false, ...settings });
+		d.window.setTimeout = d.setTimeout;
+		d.window.clearTimeout = d.clearTimeout;
+		d.document.createElement = tag => ({ tag });
+		d.scripts = [];
+		d.write = (script, value) => {
+			d.document.currentScript = script;
+			d.window.__COLUMBINA_VOICE_SETTINGS = value;
+			d.document.currentScript = null;
+		};
+		d.document.head = {
+			appendChild(script) {
+				script.parentNode = this;
+				d.scripts.push(script);
+			},
+			removeChild(script) { script.parentNode = null; },
+		};
+		d.loadSettings();
+		return d;
+	}
+	const normal = page({ enabled: true });
+	const [first] = normal.timers.keys();
+	const script = normal.scripts[0];
+	const { onload, onerror } = script;
+	normal.loadSettings();
+	check('默认脚本只有一份在途', normal.scripts.length === 1 && script.parentNode === normal.document.head);
+	normal.write(script, { enabled: true, lines: [76], intervalSec: 160 });
+	onload();
+	check('成功后移除默认脚本、不再轮询，不重排首句', !script.parentNode && normal.timers.size === 1 &&
+		normal.timers.has(first) && normal.api.nextInMs === 14500 && normal.api.state().settings.intervalSec === 160);
+	normal.window.__COLUMBINA_VOICE_SETTINGS = { enabled: false };
+	onload();
+	onerror();
+	normal.loadSettings();
+	check('旧回调和重复请求不再改默认值', normal.scripts.length === 1 && normal.api.enabled && normal.timers.size === 1);
+	normal.hide(true); normal.hide(false);
+	check('恢复不重读成功脚本，使用新间隔和抖动', normal.api.nextInMs === 163750 && normal.timers.size === 1);
+	normal.unbind();
+
+	const retry = page();
+	retry.write(retry.scripts[0], { enabled: true });
+	retry.scripts[0].onerror();
+	check('载入错误不采纳残留值，只等 15 秒重试', !retry.api.enabled && retry.timers.size === 1 &&
+		[...retry.timers.values()][0] === 15000);
+	if (retry.timers.size === 1 && !retry.api.enabled) {
+		const [stale] = retry.timers.keys();
+		retry.hide(true);
+		check('原生隐藏暂停重试', !retry.timers.size);
+		retry.hide(false);
+		stale();
+		retry.hide(false);
+		check('恢复后旧重试失效，仅留一轮完整等待', retry.scripts.length === 1 && retry.timers.size === 1 &&
+			[...retry.timers.values()][0] === 15000);
+		retry.fireTimer();
+		const second = retry.scripts[1];
+		check('新的读取不能沿用旧全局值', !retry.window.__COLUMBINA_VOICE_SETTINGS && !retry.api.enabled);
+		second.onload();
+		check('脚本无结果仍可重试，保留禁用', !retry.api.enabled && retry.timers.size === 1);
+		retry.window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }));
+		check('缓存页面暂停读取', !retry.timers.size);
+		retry.window.dispatchEvent(new Event('pageshow'));
+		retry.fireTimer();
+		retry.write(retry.scripts[2], { enabled: false, intervalSec: 170 });
+		retry.scripts[2].onload();
+		check('两次失败后重试成功，无多余节点和计时器', retry.scripts.every(s => !s.parentNode) &&
+			!retry.timers.size && retry.api.state().settings.intervalSec === 170);
+	}
+	retry.unbind();
+
+	const fail = page({ hidden: true });
+	fail.scripts[0].onerror();
+	check('首次可以隐藏读取，失败不在后台重试', fail.scripts.length === 1 && !fail.timers.size);
+	fail.hide(false);
+	for (let i = 0; i < 2; i++) {
+		fail.fireTimer();
+		fail.scripts.at(-1).onerror();
+	}
+	fail.hide(true, fail.document);
+	fail.hide(false, fail.document);
+	check('连续失败只重试两次，隐藏再恢复不重置次数', fail.scripts.length === 3 && !fail.timers.size && !fail.api.enabled);
+	fail.unbind();
+
+	for (const payload of [null, 'bad', [], {}, { at: '2026-12-30' }, { unknown: true }, { enabled: 'false', intervalSec: 80 }, { enabled: 0 }]) {
+		const invalid = page();
+		invalid.write(invalid.scripts[0], payload);
+		invalid.scripts[0].onload();
+		check('异常默认值不打开原声 ' + JSON.stringify(payload), !invalid.api.enabled &&
+			invalid.timers.size === 1 && [...invalid.timers.values()][0] === 15000);
+		invalid.unbind();
+		check('文档退出时清空待重试任务 ' + JSON.stringify(payload), !invalid.timers.size);
+	}
+
+	const partial = page({ intervalSec: 135 });
+	partial.write(partial.scripts[0], { intervalSec: 80 });
+	partial.scripts[0].onload();
+	check('仅给间隔的默认值不启用原声、不清空白名单', !partial.api.enabled && !partial.timers.size &&
+		partial.api.state().settings.intervalSec === 80 && partial.api.state().settings.lines === 1);
+	partial.unbind();
+
+	const toggle = page({ intervalSec: 135, lines: [] });
+	toggle.write(toggle.scripts[0], { enabled: true });
+	toggle.scripts[0].onload();
+	check('仅给开关不重置间隔或空白名单', toggle.api.enabled &&
+		toggle.api.state().settings.intervalSec === 135 && toggle.api.state().settings.lines === 0);
+	toggle.unbind();
+
+	const stalled = page();
+	const old = stalled.scripts[0], oldLoad = old.onload;
+	const [expire] = stalled.timers.keys();
+	check('未收到脚本回调时有一次有界等待', stalled.timers.size === 1 && stalled.timers.get(expire) === 8000);
+	if (expire) {
+		stalled.hide(true);
+		stalled.fireTimer();
+		check('隐藏期间清掉超时节点，后台不重试', !old.parentNode && !old.onload && !old.onerror &&
+			!stalled.timers.size && !stalled.api.enabled);
+		stalled.hide(false);
+		check('超时后回到前台先等 15 秒', stalled.timers.size === 1 && [...stalled.timers.values()][0] === 15000);
+		stalled.fireTimer();
+		const second = stalled.scripts[1];
+		stalled.write(old, { enabled: true });
+		oldLoad();
+		expire();
+		check('过期回调不能结束新一轮', second.parentNode && stalled.timers.size === 1);
+		second.onload();
+		check('超时脚本迟到写入不能冒充无结果的新脚本', !stalled.api.enabled &&
+			stalled.timers.size === 1 && [...stalled.timers.values()][0] === 15000);
+		stalled.fireTimer();
+		stalled.fireTimer();
+		stalled.hide(true); stalled.hide(false);
+		check('混合超时与无结果仍只尝试三次', !stalled.timers.size && stalled.scripts.length === 3 &&
+			stalled.scripts.every(s => !s.parentNode) && !stalled.api.enabled);
+	}
+	stalled.unbind();
+
+	const late = page();
+	const hanging = late.scripts[0];
+	const callback = hanging.onload;
+	late.tick(500);
+	late.hide(true); late.hide(false);
+	check('脚本未回时不叠加读取，只保留本次超时任务', late.scripts.length === 1 &&
+		late.timers.size === 1 && [...late.timers.values()][0] === 8000);
+	late.window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: false }));
+	late.write(hanging, { enabled: true });
+	callback();
+	check('文档销毁时解绑并忽略迟到成功', !hanging.parentNode && !hanging.onload && !hanging.onerror &&
+		!late.api.enabled && !late.timers.size);
+}
+
+async function checkScheduled(index) {
+	for (const [native, page] of [[false, false], [true, false], [false, true], [true, true]]) {
+		const d = scheduled(index);
+		const [timer, delay] = d.timers.entries().next().value;
+		if (native) d.hide(true);
+		if (page) d.hide(true, d.document);
+		// 模拟事件循环已取出到期任务，哪怕刚刚 clearTimeout，旧回调也可能执行。
+		d.timers.delete(timer);
+		d.tick(delay);
+		timer();
+		await flush();
+		const calls = d.audio.reduce((n, a) => n + a.playCalls, 0);
+		const expected = native || page ? 0 : 1;
+		check('原声到期 窗口隐藏=' + native + ' 页面隐藏=' + page,
+			delay === 14500 && d.audio.length === expected && calls === expected,
+			'构造 ' + d.audio.length + ' 播放 ' + calls);
+	}
+	const d = scheduled(index, { hidden: true });
+	d.hide(true, d.document);
+	d.hide(false);
+	check('初始原生快照隐藏，页面未恢复时不排首轮', !d.timers.size && !d.api.nextInMs);
+	d.hide(false, d.document);
+	const [stale] = d.timers.keys();
+	d.tick(1000);
+	d.hide(false);
+	check('首次可见只等首轮，重复事件不重置', d.timers.size === 1 && d.timers.has(stale) && d.api.nextInMs === 13500);
+	d.hide(true);
+	d.applySettings({ enabled: true, intervalSec: 120, lines: [76] }, true);
+	d.scheduleWhisper(120000);
+	d.api.setEnabled(false);
+	d.api.setEnabled(true);
+	d.tick(240000);
+	check('隐藏期间改间隔、开关都无计时器', !d.timers.size && !d.api.nextInMs);
+	d.hide(false);
+	const [fresh] = d.timers.keys();
+	stale();
+	await flush();
+	check('恢复重等新间隔与抖动，过期任务不能清掉新轮次',
+		d.timers.size === 1 && d.timers.has(fresh) && d.api.nextInMs === 123750 && !d.audio.length);
+	d.api.setEnabled(false);
+	d.hide(true); d.hide(false);
+	check('禁用后恢复保持关闭', !d.timers.size && !d.api.nextInMs);
+	const page = scheduled(index, { native: false });
+	page.hide(true, page.document);
+	check('无原生桥时仍能由页面取消', !page.timers.size);
+	page.hide(false, page.document);
+	page.window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }));
+	page.hide(false, page.document);
+	check('页面挂起后忽略重复可见通知', !page.timers.size);
+	page.window.dispatchEvent(new Event('pageshow'));
+	check('缓存页面返回恢复唯一计时器', page.timers.size === 1 && page.api.nextInMs === 93750);
+	page.unbind();
+	page.window.dispatchEvent(new Event('pageshow'));
+	const listeners = require('node:events').getEventListeners;
+	check('解绑撤销排程并移除监听，只留原有回复监听', !page.timers.size &&
+		listeners(page.window, 'pagehide').length === 0 && listeners(page.window, 'pageshow').length === 0 &&
+		listeners(page.document, 'visibilitychange').length === 1);
+}
+
+async function checkAutoOwnership(index) {
+	const short = { lines: null, random: 0.9 };
+	for (const [kind, settings] of [['整句', {}], ['短片', short]]) {
+		const queued = scheduled(index, settings);
+		queued.fireTimer();
+		queued.hide(true); queued.hide(false);
+		await flush();
+		check(kind + '入队后隐藏再恢复，撤掉旧字幕与锁，无补播', !queued.audio.length &&
+			!queued.lineLocked() && !queued.sprite.whisperOn && queued.timers.size === 1);
+		for (const started of [false, true]) {
+			const d = scheduled(index, settings);
+			const pending = Promise.withResolvers();
+			d.pending = pending.promise;
+			d.noPauseEvent = true;
+			await d.next();
+			const a = d.audio[0];
+			a.duration = 10;
+			if (started) a.fire('playing');
+			if (started && kind === '整句') {
+				a.currentTime = 9.99; a.fire('timeupdate');
+				check('整句换段后更新字幕归属', d.captions.length === 2 && d.captions[1] === index.lines[76].s.zh.at(-1)[1]);
+			}
+			const before = d.captions.length;
+			const name = kind + (started ? '在播' : '缓冲');
+			d.scheduleWhisper();
+			check(name + '重排不打断本句', !a.paused && d.api.speaking && d.timers.size === 1);
+			d.hide(true, d.document);
+			check(name + '隐藏不依赖 pause 事件就能停播、收字幕、放行队列',
+				a.paused && !d.api.current && !d.api.speaking && !d.sprite.whisperOn && !d.lineLocked() && !d.timers.size);
+			d.hide(false, d.document);
+			d.pending = null;
+			d.api.playLine(0); await flush();
+			const manual = d.audio[1];
+			manual.fire('playing');
+			const view = d.sprite.whisperView;
+			for (const type of ['playing', 'error', 'timeupdate', 'pause', 'ended']) a.fire(type);
+			pending.reject(Object.assign(new Error('aborted'), { name: 'NotSupportedError' }));
+			await flush();
+			d.hide(true);
+			check(name + '迟到开播只停自身，错误和拒播不触发降级，手动音频和新字幕继续',
+				a.paused && d.audio.length === 2 && !manual.paused && d.api.current?.src === manual.src &&
+				d.sprite.whisperView === view && d.sprite.whisperOn && d.captions.length === before + 1 &&
+				d.api.playbackLog().length === Number(started) + 1 && !d.failed() && d.lineLocked());
+			d.api.setEnabled(false);
+			check(name + '公开禁用仍会强制停止手动音频', manual.paused && !d.api.speaking);
+		}
+	}
+	const d = scheduled(index, { voiceLang: 'ja' });
+	const peer = scheduled(index, { voiceLang: 'en' });
+	await d.next(); await peer.next();
+	d.audio[0].fire('playing'); peer.audio[0].fire('playing');
+	d.sprite.showWhisper('宿主接手');
+	d.play(0, 'after-current');
+	d.hide(true);
+	await flush();
+	check('日语定时取消不收宿主气泡，不解除天气的新锁，不影响另一窗英语播放',
+		d.audio[0].paused && d.audio[0].src.endsWith('ja/33.ogg') && d.sprite.whisperOn && d.lineLocked() &&
+		d.audio.length === 2 && d.api.speaking && !peer.audio[0].paused && peer.audio[0].src.endsWith('en/33.ogg'));
+	d.audio[1].fire('playing'); d.hide(false); d.hide(true);
+	check('天气排队后接手，隐藏不撤下新声音与字幕', !d.audio[1].paused && d.sprite.whisperOn);
+	peer.api.setEnabled(false);
+	peer.hide(true); peer.hide(false);
+	check('关闭定时撤回在播且恢复不补念', peer.audio[0].paused && !peer.sprite.whisperOn && !peer.timers.size);
+	for (const reason of ['勿扰', '工作']) {
+		const blocked = scheduled(index);
+		if (reason === '勿扰') blocked.quiet();
+		else blocked.sprite.workState = 'thinking';
+		await blocked.next();
+		check(reason + '照旧拦截自动原声', !blocked.audio.length && blocked.timers.size === 1);
+	}
+}
+
+async function checkAutoFallback(index) {
+	// 当前原声索引没有多片映射，另造旧格式的整条与分段，播放仍用真实队列。
+	for (const split of [false, true]) {
+		const ids = ['c0060', 'c0061'];
+		const fixture = { ...index, lines: [[ids, '甲乙', 2, '', split ? [[ids, '甲乙']] : null, 'zh/test.ogg']] };
+		for (const where of ['两片之间', '第二片缓冲']) {
+			const d = scheduled(fixture, { lines: [0] });
+			await d.next(); d.audio[0].fire('error'); await flush();
+			const first = d.audio[1];
+			first.fire('playing'); first.fire('ended');
+			const buffered = where === '第二片缓冲';
+			if (buffered) await flush();
+			d.hide(true); d.hide(false);
+			if (buffered) d.audio[2].fire('playing');
+			await flush();
+			check((split ? '分段' : '整条') + '回退在' + where + '隐藏，取消剩余声音和字幕',
+				d.failed() === 2 && first.src.endsWith('c0060.ogg') && d.audio.length === 2 + Number(buffered) &&
+				(!buffered || d.audio[2].paused) && !d.api.speaking && !d.sprite.whisperOn &&
+				d.api.playbackLog().length === 1 && d.timers.size === 1);
+		}
+	}
+	for (const mid of [false, true]) {
+		const d = scheduled(index);
+		await d.next();
+		if (mid) d.audio[0].fire('playing');
+		d.audio[0].fire('error'); await flush();
+		const old = [...d.timers.keys()].find(fn => d.timers.get(fn) < 10000);
+		const before = d.captions.length;
+		check((mid ? '开播后失败' : '无映射') + '可见时按原规则回退字幕',
+			!!old && d.captions.at(-1).startsWith('原声暂不可用') && before === 1 + Number(mid));
+		d.hide(true); d.hide(false);
+		old(); await flush();
+		check('隐藏撤回无声换段，迟到回调不复活', d.captions.length === before && !d.sprite.whisperOn &&
+			d.timers.size === 1 && !d.lineLocked());
+		await d.next();
+		check('完整等待后只有下一轮重新尝试原声', d.audio.length === 2 && d.audio[1].playCalls === 1);
+	}
+	const racing = scheduled(index);
+	await racing.next();
+	racing.audio[0].fire('error');
+	racing.hide(true); racing.hide(false);
+	await flush();
+	check('加载失败与异步回退间撤销，不再弹字幕', !racing.captions.length && racing.timers.size === 1);
 }
 
 function replyDesktop(index, watch = true) {
@@ -269,6 +614,10 @@ async function run() {
 	deadline.arm(20000, 'voice-degrade 用例（有 Promise 没结算）');
 	const { readVoiceIndex, voiceManifest } = await import('../lib/voice-pack.js');
 	const index = readVoiceIndex(path.join(root, 'runtime/electron-helper/voice/voice-index.js'));
+	checkDefaults(index);
+	await checkScheduled(index);
+	await checkAutoOwnership(index);
+	await checkAutoFallback(index);
 	await checkReplies(index);
 	await checkReplyTiming(index);
 	await checkWindowVisibility(index);

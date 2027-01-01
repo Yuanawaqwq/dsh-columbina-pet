@@ -71,8 +71,6 @@
   var MAX_CLIPS = bank.maxClips || 2;
   var STABLE_MS = 550;        // 气泡文字稳定多久才认为「说完了」
   var COOLDOWN_MS = 1200;     // 两次念之间至少隔这么久
-  var WHISPER_MIN_MS = 75000; // 碎碎念间隔（下界）
-  var WHISPER_MAX_MS = 150000;// 碎碎念间隔（上界）
   var ANIM_INTERVAL_KEY = 'columbina-voice-anim-interval';
   // 单次动作最短播放时间。0 表示第一遍播完就切换。
   var ANIM_INTERVAL_CHOICES = [0, 1000, 2000, 3000, 5000, 8000, 12000, 20000, 30000, 45000, 60000];
@@ -147,7 +145,6 @@
 
   // 拼合句：字幕对齐后拼回的一整句（几段切片连着念，字幕是那句完整的话）
   var lineList = [];
-  var lineByLabel = new Map();
   var rawLines = bank.lines || [];
   for (var li = 0; li < rawLines.length; li++) {
     var lrow = rawLines[li];
@@ -207,11 +204,6 @@
     // 展示顺序独立于存档、抽选和试听使用的 line.index。
     line.panelOrder = Number.isFinite(lrow.panelOrder) ? lrow.panelOrder : line.index;
     lineList.push(line);
-    for (var lj = 0; lj < line.labels.length; lj++) {
-      var lk = line.labels[lj];
-      if (!lineByLabel.has(lk)) lineByLabel.set(lk, []);
-      lineByLabel.get(lk).push(line);
-    }
   }
 
   /** 截断显示：菜单项太长会撑宽原生菜单。 */
@@ -425,13 +417,18 @@
   var ownBubbleView = null; // 气泡真正显示的那个 view：宿主弹了新气泡会换 view，旧尾巴据此失效
 
   var lineLockUntil = 0;   // 正在念一句整句/原声台词时，别的通路别插嘴
+  var lineLockOwner = null;
   function lineLocked() { return Date.now() < lineLockUntil; }
-  function lockLine(ms) { lineLockUntil = Date.now() + Math.max(0, ms || 0); }
+  function lockLine(ms, owner) {
+    lineLockUntil = Date.now() + Math.max(0, ms || 0);
+    lineLockOwner = owner || null;
+  }
 
   var silentTimer;
   var silentTake = 0;
 
   function stopAudio() {
+    if (activeAuto?.cancelAudio) revokeAuto();
     playToken++;
     clearTimeout(silentTimer);
     if (silentTake) {
@@ -451,7 +448,49 @@
     return mutedPref ? 0 : volumePref;
   }
 
-  function playClip(clip, onStart, onEnd) {
+  // 排程与在播是两个生命周期。改下次间隔不打断本句，隐藏只撤定时来源。
+  var activeAuto = null;
+  function autoIsCurrent(auto) {
+    return !auto || (auto === activeAuto && !auto.revoked && enabled && isScheduledVisible());
+  }
+
+  function revokeAuto() {
+    var auto = activeAuto;
+    if (!auto) return;
+    activeAuto = null;
+    auto.revoked = true;
+    if (auto.cancelAudio) auto.cancelAudio();
+    if (lineLockOwner === auto) lockLine(0);
+    if (auto.take && silentTake === auto.take) {
+      clearTimeout(silentTimer);
+      silentTake = 0;
+    }
+    if (auto.take && getSprite()?.whisperOn) endOwnBubble(auto.take);
+  }
+
+  // 缓冲时 pause 不一定派发事件，先结算队列。迟到的 playing 只能停自己的实例。
+  function bindAutoAudio(auto, audio, token, settle) {
+    if (!auto) return;
+    function pause() {
+      try { audio.pause(); } catch (e) { /* ignore */ }
+    }
+    function cancel() {
+      if (audio !== current || token !== playToken) return;
+      settle();
+      pause();
+    }
+    auto.cancelAudio = cancel;
+    audio.addEventListener('playing', function () {
+      if (auto.cancelAudio !== cancel || token !== playToken) pause();
+      else if (!autoIsCurrent(auto)) cancel();
+    });
+    return function () {
+      if (auto.cancelAudio === cancel) auto.cancelAudio = null;
+    };
+  }
+
+  function playClip(clip, onStart, onEnd, auto) {
+    if (!autoIsCurrent(auto)) return Promise.resolve();
     return new Promise(function (resolve) {
       var audio = new Audio(CLIP_BASE + clip.id + '.ogg');
       audio.volume = effectiveVolume();
@@ -463,6 +502,7 @@
       var done = function (why) {
         if (settled) return;
         settled = true;
+        if (releaseAuto) releaseAuto();
         if (watchdog) watchdog();
         if (token === playToken) {
           speaking = false;
@@ -510,6 +550,8 @@
         console.warn('[columbina-playback] watchdog clip=' + clip.id);
         try { audio.pause(); } catch (e) { /* ignore */ }
       });
+      var releaseAuto = bindAutoAudio(auto, audio, token, function () { done('stale'); });
+      if (!autoIsCurrent(auto)) return auto.cancelAudio();
       var p = audio.play();
       if (p && typeof p.catch === 'function') {
         p.catch(function (error) {
@@ -563,7 +605,8 @@
    * 播官方原声文件（一句一个文件，音源完整、干净）。
    * 字幕按字数比例切成几段，随播放进度一段一段换，长台词也不会撑爆气泡。
    */
-  function playFileLine(line, withBubble, shouldSpeak, interrupt) {
+  function playFileLine(line, withBubble, shouldSpeak, interrupt, auto) {
+    if (!autoIsCurrent(auto)) return null;
     var file = lineFileOf(line, voiceLang);
     if (!file) return null;
     if (speaking && interrupt) stopAudio();
@@ -573,12 +616,13 @@
     var segs = lineSegsOf(line, captionLang);
     lastText = subText;
     lastAt = Date.now();
-    lockLine(audioDur * 1000 + 2600);
+    lockLine(audioDur * 1000 + 2600, auto);
     enqueue(function () {
       /* 排队可能排到很久之后：真正轮到这一句时，调用方「还该不该说」的判断可能已经变了
          （天气在这期间被重新定位顶掉就是这样），所以进队列时再问一次。 */
       if (typeof shouldSpeak === 'function' && !shouldSpeak()) return null;
       stopAudio();
+      if (!autoIsCurrent(auto)) return null;
       return new Promise(function (resolve) {
         var audio = new Audio(OFFICIAL_BASE + file);
         audio.preload = 'auto';
@@ -594,6 +638,7 @@
         var finish = function (tryClips) {
           if (settled) return;
           settled = true;
+          if (releaseAuto) releaseAuto();
           if (watchdog) watchdog();
           var owned = token === playToken;
           if (owned) {
@@ -603,7 +648,7 @@
           if (owned && tryClips && !subsStarted) {
             /* 仍在同一个队列任务内，只降级一次；不让后来的任务插在原声和切片之间。 */
             resolve(Promise.resolve().then(function () {
-              if (token === playToken) return playLineClips(line, withBubble, shouldSpeak, captionLang);
+              if (token === playToken && autoIsCurrent(auto)) return playLineClips(line, withBubble, shouldSpeak, captionLang, auto);
             }));
           } else resolve();
         };
@@ -619,7 +664,7 @@
           // 中途损坏时从当前段接着读，不从头重播；宿主已换气泡时不再抢回来。
           var resume = shown >= 0 && endOwnBubble(take);
           finish(true);
-          if (resume) showSilentLine(line, shouldSpeak, captionLang, shown);
+          if (resume) showSilentLine(line, shouldSpeak, captionLang, shown, auto);
         };
         // 按实际播放头找字幕。缓冲不会让文字先跑，前后跳转也只显示落点那一段。
         var startSubs = function () {
@@ -647,6 +692,7 @@
             shown = i;
             var lenMs = Math.max(0, ends[i] - pos) / total * duration * 1000;
             take = showBubble(segs[i][1], Math.max(1800, Math.round(lenMs) + 800), true) ? ownBubbleTake : 0;
+            if (auto && take) auto.take = take;
             if (i === segs.length - 1 && take) pinBubbleForTail(take);
           }
           audio.addEventListener('timeupdate', syncSubtitle);
@@ -683,6 +729,8 @@
           console.warn('[columbina-playback] watchdog file=' + file);
           try { audio.pause(); } catch (e) { /* ignore */ }
         });
+        var releaseAuto = bindAutoAudio(auto, audio, token, finish);
+        if (!autoIsCurrent(auto)) return auto.cancelAudio();
         var p = audio.play();
         if (p && typeof p.catch === 'function') {
           p.catch(function (error) {
@@ -702,8 +750,8 @@
     return line;
   }
 
-  function playLine(line, withBubble, shouldSpeak, mode) {
-    if (!line) return null;
+  function playLine(line, withBubble, shouldSpeak, mode, auto) {
+    if (!line || !autoIsCurrent(auto)) return null;
     var interrupt = mode === 'manual';
     var manual = interrupt || mode === 'after-current';
     /* 只跳过失败过的那一条；没试过的文件照常先走原声（第六批复核 3） */
@@ -718,7 +766,7 @@
       console.warn('[columbina-playback] queued=' + (officialFile || (line.ids || [])[0] || 'unknown')
         + ' behind=' + behind + ' volume=' + effectiveVolume() + ' muted=' + mutedPref);
     }
-    if (officialFile && (manual || !failedOfficialFiles[officialFile] || cooled)) return playFileLine(line, withBubble, shouldSpeak, interrupt);
+    if (officialFile && (manual || !failedOfficialFiles[officialFile] || cooled)) return playFileLine(line, withBubble, shouldSpeak, interrupt, auto);
     if (speaking && interrupt) stopAudio();
     lastText = lineTextOf(line, 'zh');
     lastAt = Date.now();
@@ -729,17 +777,17 @@
         if (qc) approxMs += (qc.duration || 0) * 1000;
       }
     }
-    lockLine(approxMs + 2600);
+    lockLine(approxMs + 2600, auto);
     enqueue(function () {
       if (typeof shouldSpeak === 'function' && !shouldSpeak()) return null;
       stopAudio();
-      return playLineClips(line, withBubble, shouldSpeak);
+      return playLineClips(line, withBubble, shouldSpeak, undefined, auto);
     });
     return line;
   }
 
   // 索引里的短片 ID 只用于找音频。原声不可用时，按用户选择的字幕语言逐段读。
-  function showSilentLine(line, shouldSpeak, lang, start = 0) {
+  function showSilentLine(line, shouldSpeak, lang, start = 0, auto) {
     var segments = lineSegsOf(line, lang);
     var token = playToken;
     var take;
@@ -752,93 +800,66 @@
       var ms = Math.max(2200, Math.min(9200, 900 + text.length * (lang === 'en' ? 65 : 150)));
       if (!showBubble(text, ms + 300, true)) return;
       silentTake = take = ownBubbleTake;
-      lockLine(ms + 300);
+      if (auto) auto.take = take;
+      lockLine(ms + 300, auto);
       if (i + 1 < segments.length) silentTimer = setTimeout(function () { next(i + 1); }, ms);
     }
     next(start);
   }
 
-  function playLineClips(line, withBubble, shouldSpeak, lang = subLang) {
+  function playLineClips(line, withBubble, shouldSpeak, lang = subLang, auto) {
     if (typeof shouldSpeak === 'function' && !shouldSpeak()) return null;
-    // 整句文件不可用时，逐片记录实际起播的回退音频。缓冲期间作废的片段不计。
-    function playMapped(clip, onStart, onEnd) {
-      return playClip(clip, function () {
-        if (onStart && onStart() === false) return false;
-        recordPlayback('playing', 'line', clip.id);
-      }, onEnd);
-    }
     var segments = Array.isArray(line.s && line.s.zh) && line.s.zh.length ? line.s.zh : null;
     var hasClip = function (id) { return byId.has(id); };
     var hasMappedAudio = segments
       ? segments.some(function (seg) { return (seg[0] || []).some(hasClip); })
       : (line.ids || []).some(hasClip);
     if (!hasMappedAudio) {
-      if (withBubble !== false) showSilentLine(line, shouldSpeak, lang);
+      if (withBubble !== false) showSilentLine(line, shouldSpeak, lang, 0, auto);
       console.warn('[columbina-playback] no-mapped-clips line=' + line.index);
       return null;
     }
-    if (!segments) {
-      var wholeText = lineTextOf(line, 'zh');
-      var wholeMs = Math.max(2400, Math.round((line.d && line.d.zh || 0) * 1000) + 700);
-      var wholeIds = line.ids || [];
-      var wholeTake = 0;
-      return wholeIds.reduce(function (chain, id, i) {
+    // 整句和分段共用逐片队列。排队和缓冲期间都可能失效，出队和真正起播时各验一次。
+    function playGroup(ids, text, holdMs, lastGroup, noAnim) {
+      var take = 0;
+      return ids.reduce(function (chain, id, i) {
         return chain.then(function () {
-          /* 整条分支只有一片，但排队和起播之间仍可能被顶掉：起播前再问一次。 */
           if (typeof shouldSpeak === 'function' && !shouldSpeak()) return null;
           var clip = byId.get(id);
           if (!clip) return null;
           recent.push(id);
           if (recent.length > RECENT_MAX) recent.shift();
-          /* 每一片起播都要验展示号：只看段头的话，第二片 play() 之后才失效就漏了。
-             返回 false 让 playClip 停掉已经起来的实例，不只是跳过字幕。 */
-          var head = (i === 0 && withBubble !== false && wholeText);
-          var onStart = (head || typeof shouldSpeak === 'function') ? function () {
-            if (typeof shouldSpeak === 'function' && !shouldSpeak()) return false;
-            if (head) wholeTake = showBubble(wholeText, wholeMs) ? ownBubbleTake : 0;
+          // 仅最后一段的末片负责收尾。自然结束留阅读余量，取消或失败立即收掉本段气泡。
+          var onEnd = lastGroup && i === ids.length - 1 ? function (why) {
+            if (why === 'ended') holdBubbleTail(take);
+            else endOwnBubble(take);
           } : null;
-          var onEnd = (i === wholeIds.length - 1)
-            ? function (why) { if (why === 'ended') holdBubbleTail(wholeTake); else endOwnBubble(wholeTake); }
-            : null;
-          return playMapped(clip, onStart, onEnd);
+          return playClip(clip, function () {
+            if (typeof shouldSpeak === 'function' && !shouldSpeak()) return false;
+            if (i === 0 && withBubble !== false && text) {
+              take = showBubble(text, holdMs, noAnim) ? ownBubbleTake : 0;
+            }
+            if (auto && take) auto.take = take;
+            recordPlayback('playing', 'line', clip.id);
+          }, onEnd, auto);
         });
       }, Promise.resolve());
     }
-    var segCount = segments.length;
+    if (!segments) {
+      var wholeMs = Math.max(2400, Math.round((line.d && line.d.zh || 0) * 1000) + 700);
+      return playGroup(line.ids || [], lineTextOf(line, 'zh'), wholeMs, true);
+    }
     return segments.reduce(function (chain, seg, segIndex) {
       return chain.then(function () {
         if (typeof shouldSpeak === 'function' && !shouldSpeak()) return null;
         var ids = seg[0] || [];
-        var text = seg[1] || '';
         var secs = 0;
         for (var i = 0; i < ids.length; i++) {
-          var c = byId.get(ids[i]);
-          if (c) secs += c.duration || 0;
+          var clip = byId.get(ids[i]);
+          if (clip) secs += clip.duration || 0;
         }
-        /* 停留时间按「这段音频 + 一点余量」算，最短 2.2s，保证够读完；
-           收尾不看定时器——最后一段最后一个切片真的 ended 了才收整句。 */
         var holdMs = Math.max(2200, Math.round(secs * 1000) + 900);
-        var take = 0;
-        return ids.reduce(function (chain2, id, i) {
-          return chain2.then(function () {
-            /* 同段下一片起播前再问一次：段头问过之后，展示号也可能在这几片之间失效。 */
-            if (typeof shouldSpeak === 'function' && !shouldSpeak()) return null;
-            var clip = byId.get(id);
-            if (!clip) return null;
-            recent.push(id);
-            if (recent.length > RECENT_MAX) recent.shift();
-            /* 同一段里后面的几片也要验：段头通过之后，缓冲期仍可能被重定位顶掉。 */
-            var head = (i === 0 && withBubble !== false && text);
-            var onStart = (head || typeof shouldSpeak === 'function') ? function () {
-              if (typeof shouldSpeak === 'function' && !shouldSpeak()) return false;
-              if (head) take = showBubble(text, holdMs, true) ? ownBubbleTake : 0;
-            } : null;
-            var onEnd = (i === ids.length - 1 && segIndex === segCount - 1)
-              ? function (why) { if (why === 'ended') holdBubbleTail(take); else endOwnBubble(take); }
-              : null;
-            return playMapped(clip, onStart, onEnd);
-          });
-        }, Promise.resolve());
+        return playGroup(ids, seg[1] || '', holdMs, segIndex === segments.length - 1, true);
       });
     }, Promise.resolve());
   }
@@ -1039,17 +1060,22 @@
     }
   }
 
-  // ---------- 设置：来自 DSH 设置页的默认值与本地偏好 ----------
+  // ---------- 设置：随包默认值与本地偏好 ----------
   //
   // 随包的 voice-settings.js 提供默认值。桌面开关、间隔和选句与语言一起保存在本地。
-  var SETTINGS_POLL_MS = 15000;
+  var SETTINGS_LOAD_MS = 8000;
+  var SETTINGS_RETRY_MS = 15000;
   var SETTINGS_SCRIPT = './voice/voice-settings.js';
   var LOCAL_KEY = 'columbina-voice-local-v1';
   var intervalSec = 90;
   var allowedLines = null;      // null = 全部台词
-  var settingsAt = '';          // 远端设置的时间戳
-  var localAt = '';             // 菜单里临时改过的时间戳（比远端新时优先）
-  var settingsLoading = false;
+  var settingsAt = '';          // 默认设置的时间戳
+  var localAt = '';             // 本地调整的时间戳（比默认设置新时优先）
+  var settingsScript = null;
+  var settingsTimeout = null;
+  var settingsRetry = null;
+  var settingsAttempts = 0;
+  var settingsDone = false;
 
   function readLocalPrefs() {
     try {
@@ -1365,8 +1391,9 @@
       if (localAt && remote.at && localAt > remote.at) return;
       settingsAt = typeof remote.at === 'string' ? remote.at : settingsAt;
     }
-    enabled = remote.enabled !== false;
-    intervalSec = clampInterval(remote.intervalSec);
+    // 部分默认值只更新明确给出的字段，不能靠缺省开关开启已关闭的原声。
+    if (typeof remote.enabled === 'boolean') enabled = remote.enabled;
+    if (remote.intervalSec !== undefined) intervalSec = clampInterval(remote.intervalSec);
     if (remote.voiceLang !== undefined) voiceLang = normLang(remote.voiceLang, voiceLang);
     if (remote.subLang !== undefined) subLang = normLang(remote.subLang, subLang);
     if (remote.menuLang !== undefined) menuLang = normLang(remote.menuLang, menuLang);
@@ -1378,8 +1405,9 @@
         applyScale(nextScale);
       }
     }
-    allowedLines = Array.isArray(remote.lines) ? {} : null;
-    if (allowedLines !== null) {
+    if (remote.lines === null) allowedLines = null;
+    if (Array.isArray(remote.lines)) {
+      allowedLines = {};
       for (var i = 0; i < remote.lines.length; i++) {
         var idx = Number(remote.lines[i]);
         if (isFinite(idx)) allowedLines[idx] = true;
@@ -1387,23 +1415,75 @@
     }
   }
 
+  // 保留只设间隔、语言或白名单的旧格式。无关对象或损坏的开关按读取失败处理。
+  function validSettingsDefaults(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    if ('enabled' in value) return typeof value.enabled === 'boolean';
+    return value.lines === null || Array.isArray(value.lines) ||
+      Number.isFinite(value.intervalSec) || Number.isFinite(value.scale) ||
+      ['voiceLang', 'subLang', 'menuLang', 'panelLang'].some(function (key) { return typeof value[key] === 'string'; });
+  }
+
+  function detachSettingsScript() {
+    if (!settingsScript) return;
+    var script = settingsScript;
+    settingsScript = null;
+    window.clearTimeout(settingsTimeout);
+    settingsTimeout = null;
+    script.onload = script.onerror = null;
+    // 还原普通属性，释放接收器持有的脚本。
+    Object.defineProperty(window, '__COLUMBINA_VOICE_SETTINGS', {
+      configurable: true, writable: true, value: script.defaults
+    });
+    if (script.parentNode) script.parentNode.removeChild(script);
+  }
+
+  // 只在可见时重试。隐藏前已出队的回调不得消费恢复后的新一轮。
+  function syncSettingsRetry() {
+    if (!isScheduledVisible()) {
+      if (settingsRetry) window.clearTimeout(settingsRetry.id);
+      settingsRetry = null;
+      return;
+    }
+    if (settingsDone || settingsScript || settingsRetry || !settingsAttempts) return;
+    var retry = settingsRetry = {};
+    retry.id = window.setTimeout(function () {
+      if (retry !== settingsRetry) return;
+      settingsRetry = null;
+      if (isScheduledVisible()) loadSettings();
+    }, SETTINGS_RETRY_MS);
+  }
+
   function loadSettings() {
-    if (settingsLoading) return;
-    settingsLoading = true;
-    var script = document.createElement('script');
+    if (settingsDone || settingsScript || settingsRetry) return;
+    settingsAttempts++;
+    var script = settingsScript = document.createElement('script');
+    // 移除超时节点不能保证停止脚本执行。仅接收这一份静态脚本同步写入的值。
+    Object.defineProperty(window, '__COLUMBINA_VOICE_SETTINGS', {
+      configurable: true,
+      get() { return script.defaults; },
+      set(value) { if (document.currentScript === script) script.defaults = value; }
+    });
     script.src = SETTINGS_SCRIPT + '?t=' + Date.now();
     script.async = true;
-    var done = function () {
-      settingsLoading = false;
-      if (script.parentNode) script.parentNode.removeChild(script);
-      var remote = window.__COLUMBINA_VOICE_SETTINGS;
+    function finish(ok) {
+      if (script !== settingsScript) return;
+      detachSettingsScript();
+      var remote = ok && script.defaults;
+      if (!validSettingsDefaults(remote)) {
+        if (settingsAttempts >= 3) settingsDone = true;
+        else syncSettingsRetry();
+        return;
+      }
+      // 随包默认值是静态文件。即使本地偏好更新而胜出，这个页面也不必再读。
+      settingsDone = true;
       applySettings(remote);
       if (!enabled || whisperTimer === null) scheduleWhisper();
-      window.setTimeout(loadSettings, SETTINGS_POLL_MS);
-    };
-    script.onload = done;
-    script.onerror = done;
-    document.head.appendChild(script);
+    }
+    script.onload = function () { finish(true); };
+    script.onerror = function () { finish(false); };
+    settingsTimeout = window.setTimeout(function () { finish(false); }, SETTINGS_LOAD_MS);
+    try { document.head.appendChild(script); } catch { finish(false); }
   }
 
   /** 允许被念到的台词（设置里没勾 = 全部）。 */
@@ -1750,7 +1830,7 @@
 
   /** 天气接口在国内线路偶尔会抖：单次别等太久，失败再试一次，两次合计不到 12.5s 就出结论 */
   function fetchWeatherJson(url) {
-    return fetchJson(url, 8000).catch(function (err) {
+    return fetchJson(url, 8000).catch(function () {
       return new Promise(function (resolve) { setTimeout(resolve, 400); }).then(function () {
         return fetchJson(url, 4000);
       });
@@ -2856,9 +2936,8 @@
     return lang === 'ja' ? '最低 ' + n + ' 秒再生' : lang === 'en' ? 'Play at least ' + n + 's' : '至少播放 ' + n + ' 秒';
   }
 
-  function scaleText(k, lang) {
-    var n = (k % 1 === 0 ? String(k) : String(k));
-    return 'x' + n;
+  function scaleText(k) {
+    return 'x' + String(k);
   }
 
   /** 菜单里的「N 秒」：英文用 s，中文与日文用「秒」。 */
@@ -3107,7 +3186,7 @@
   function buildScaleBranch() {
     var items = SCALE_CHOICES.map(function (k) {
       return {
-        label: scaleText(k, menuLang),
+        label: scaleText(k),
         hint: Math.abs(k - scalePref) < 0.001 ? trText('当前') : '',
         __columbinaScale: k,
       };
@@ -3115,7 +3194,7 @@
     items.push({ label: trText('打开设置'), hint: trText('在 DSH 里打开面板'), __columbinaOpenSettings: 'scale' });
     return {
       label: '模型大小',
-      hint: scaleText(scalePref, menuLang),
+      hint: scaleText(scalePref),
       children: items,
     };
   }
@@ -3191,7 +3270,7 @@ ${petPanelColors(".cv-settings .cv-card")}
 .cv-settings button,.cv-settings input{margin:0;font:inherit;letter-spacing:normal;line-height:1.4;accent-color:var(--select)}
 .cv-settings button{border:0;border-radius:8px;padding:5px 9px;cursor:pointer;color:var(--link);font-size:12px;font-weight:600;background:transparent}
 .cv-settings button:hover{background:var(--hover);color:var(--link)}
-.cv-settings button:disabled{opacity:.55;cursor:default}
+.cv-settings button:disabled,.cv-settings .cv-card input:disabled{opacity:.55;cursor:default}
 .cv-settings :is(input,button):focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .cv-settings .cv-x{height:30px;width:30px;flex:none;padding:0;color:#fff;font-size:21px;line-height:1;font-weight:400;margin-left:12px;background:#ffffff14}
 .cv-settings .cv-x:hover{background:#ffffff38;color:white}
@@ -4581,6 +4660,58 @@ ${petPanelColors(".cv-settings .cv-card")}
 
   var whisperTimer = null;
   var nextWhisperAt = 0;
+  var scheduledVisible = false;
+  var firstDisplay = true;
+  var pageAway = false;
+
+  function isScheduledVisible() {
+    return !pageAway && !document.hidden && !nativeWindow?.hidden;
+  }
+
+  function cancelWhisperTimer() {
+    if (whisperTimer) clearTimeout(whisperTimer.id);
+    whisperTimer = null;
+    nextWhisperAt = 0;
+  }
+
+  function syncScheduledVisibility() {
+    var visible = isScheduledVisible();
+    if (visible === scheduledVisible) return;
+    scheduledVisible = visible;
+    syncSettingsRetry();
+    if (!visible) {
+      cancelWhisperTimer();
+      revokeAuto();
+      return;
+    }
+    // 初次真正显示才开始首轮。恢复时重新等完整间隔，不追读隐藏期间的轮次。
+    scheduleWhisper(firstDisplay ? 12000 + Math.random() * 10000 : undefined);
+    firstDisplay = false;
+  }
+
+  function bindScheduledVisibility() {
+    function onPage(event) {
+      pageAway = event.type === 'pagehide';
+      if (pageAway && event.persisted === false) return unbind();
+      syncScheduledVisibility();
+    }
+    function unbind() {
+      document.removeEventListener('visibilitychange', syncScheduledVisibility);
+      nativeWindow?.removeEventListener('visibilitychange', syncScheduledVisibility);
+      window.removeEventListener('pagehide', onPage);
+      window.removeEventListener('pageshow', onPage);
+      pageAway = true;
+      settingsDone = true;
+      detachSettingsScript();
+      syncScheduledVisibility();
+    }
+    document.addEventListener('visibilitychange', syncScheduledVisibility);
+    nativeWindow?.addEventListener('visibilitychange', syncScheduledVisibility);
+    window.addEventListener('pagehide', onPage);
+    window.addEventListener('pageshow', onPage);
+    syncScheduledVisibility();
+    return unbind;
+  }
 
   var lastWhisperMs = 0;
 
@@ -4590,11 +4721,12 @@ ${petPanelColors(".cv-settings .cv-card")}
   }
 
   function scheduleWhisper(delay) {
-    if (whisperTimer) clearTimeout(whisperTimer);
-    if (!enabled) { whisperTimer = null; nextWhisperAt = 0; return; }
+    cancelWhisperTimer();
+    if (!enabled || !isScheduledVisible()) return revokeAuto();
     var ms = typeof delay === 'number' ? delay : intervalMs() + Math.random() * 15000;
     nextWhisperAt = Date.now() + ms;
-    whisperTimer = setTimeout(runWhisper, ms);
+    var ticket = whisperTimer = {};
+    ticket.id = setTimeout(function () { runWhisper(ticket); }, ms);
   }
 
   /** 桌宠正在播「工作状态」动画 = 主人正在干活，这时候先别说话 */
@@ -4609,50 +4741,30 @@ ${petPanelColors(".cv-settings .cv-card")}
     return pool.indexOf(sprite.anim) >= 0;
   }
 
-  function runWhisper() {
-    whisperTimer = null;
-    if (!enabled) { nextWhisperAt = 0; return; }
+  function runWhisper(ticket) {
+    if (ticket !== whisperTimer) return;
+    cancelWhisperTimer();
+    if (!enabled || !isScheduledVisible()) return;
     // 干活途中也让碎碎念照常冒出来：工作气泡常驻，但它只是被临时借走一会儿（见 holdWorkBubble），
     // 所以这里只挡「我们的整句台词 / 正在播音」和「别人正在显示的对话回复」。
     if (lineLocked() || speaking) return scheduleWhisper(6000 + Math.random() * 8000);
     if (bubbleVisible() && !inWorkStatus()) return scheduleWhisper(6000 + Math.random() * 8000);
     var scene = sceneByClock();
     lastWhisperMs = 0;
-    whisper(scene);
+    revokeAuto();
+    activeAuto = { revoked: false, cancelAudio: null, take: 0 };
+    whisper(scene, false, activeAuto);
     // 念完之后再开始等：长台词不会刚读完就接下一轮
     scheduleWhisper(intervalMs() + lastWhisperMs + Math.round(Math.random() * 12000));
   }
 
-  /** 场景里挑一整句（拼合句优先过：台词完整、更像她自己在说话） */
-  function pickSentence(scene) {
-    var labels = SCENE_POOLS[scene] || SCENE_POOLS.musing;
-    var pool = [];
-    var seen = new Set();
-    for (var i = 0; i < labels.length; i++) {
-      var list = lineByLabel.get(labels[i]) || [];
-      for (var k = 0; k < list.length; k++) {
-        var line = list[k];
-        if (seen.has(line.index)) continue;
-        seen.add(line.index);
-        var lineDur = lineDurOf(line, voiceLang);
-        var lineTxt = subtitleOf(line);
-        if (lineDur < 1.2 || lineDur > 9) continue;
-        if (lineTxt.length < 4 || lineTxt.length > 34) continue;
-        pool.push(line);
-      }
-    }
-    if (!pool.length) return null;
-    var fresh = pool.filter(function (l) { return l.text !== lastText; });
-    var base = fresh.length ? fresh : pool;
-    return base[Math.floor(Math.random() * base.length)];
-  }
-
   /** 说一句：完整原声按勾选范围抽取，只有不限定台词的中文模式会混入短片。 */
-  function whisper(scene, force) {
+  function whisper(scene, force, auto) {
     if (!force && inQuietWindow()) return null;   // 夜间勿扰：不主动说话
     if (!force && inWorkStatus()) return null;
     if (!force && (lineLocked() || speaking)) return null;   // 整句/原声台词优先，碎碎念让路
     var key = scene || 'musing';
+    var shouldSpeak = auto ? function () { return autoIsCurrent(auto); } : null;
     // 非中文配音：碎片池是中文的，不能搬过来——只念这个语言的官方原声台词
     if (normLang(voiceLang, 'zh') !== 'zh') {
       var poolAny = [];
@@ -4663,7 +4775,7 @@ ${petPanelColors(".cv-settings .cv-card")}
       var anyLine = poolAny[Math.floor(Math.random() * poolAny.length)];
       lastWhisperMs = Math.round(lineDurOf(anyLine, voiceLang) * 1000);
       markLine(anyLine);
-      return playLine(anyLine, true);
+      return playLine(anyLine, true, shouldSpeak, undefined, auto);
     }
     // 设置里勾了「只念选中的台词」时，碎片一律不念（否则勾选就没意义）
     var onlySelected = allowedLines !== null;
@@ -4674,7 +4786,7 @@ ${petPanelColors(".cv-settings .cv-card")}
       if (line) {
         lastWhisperMs = Math.round((lineDurOf(line, voiceLang) || 3) * 1000);
         markLine(line);
-        return playLine(line, true);
+        return playLine(line, true, shouldSpeak, undefined, auto);
       }
     }
     if (onlySelected) return null;          // 只念选中的台词，碎片不掺
@@ -4683,15 +4795,21 @@ ${petPanelColors(".cv-settings .cv-card")}
     if (!clip || !String(clip.text || '').trim()) return null;
     var ms = Math.max(2800, Math.round(clip.duration * 1000) + 900);
     lastWhisperMs = ms;
+    if (!autoIsCurrent(auto)) return null;
     var shown = showBubble(clip.text, ms);
+    if (shown && auto) auto.take = ownBubbleTake;
     if (!shown && !getSprite()) {
       // 拿不到 sprite 时只出声（例如排障环境），至少别静默失败
       console.warn('[columbina-voice] 拿不到 PetSprite，只播声音不弹字幕');
     }
     markRecent(clip);
     enqueue(function () {
+      if (!autoIsCurrent(auto)) return;
       stopAudio();
-      return playClip(clip, function () { recordPlayback('playing', 'whisper', clip.id); });
+      return playClip(clip, function () {
+        if (!autoIsCurrent(auto)) return false;
+        recordPlayback('playing', 'whisper', clip.id);
+      }, null, auto);
     });
     return clip;
   }
@@ -4944,7 +5062,7 @@ ${petPanelColors(".cv-settings .cv-card")}
   })(0);
 
   // 先按本地开关安排首句，再检查随包默认值。
-  scheduleWhisper(12000 + Math.random() * 10000); // 启动后先安静一会儿再说第一句
+  bindScheduledVisibility();
   loadSettings();
   console.info(
     '[columbina-voice] 就绪：' + bank.clips.length + ' 段切片，' + lineList.length + ' 句台词，' +

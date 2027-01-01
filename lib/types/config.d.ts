@@ -107,9 +107,10 @@ export declare function saveUserConfig(raw: unknown, existing?: Record<string, u
  * 注意（调用方要在 UI 上讲清楚）：文件一旦生成即成为**显式覆盖层**——用户层写了什么就
  * 覆盖内置默认的对应字段，所以插件升级改了内置默认后，这个文件里的旧值仍会继续生效。
  *
- * 默认文件缺失/目录不可写 → 直接抛（宿主回 500）：绝不静默留下半个配置文件。
+ * 调用方须持有主配置的 withConfigFileLock 并等待原子替换完成。
+ * 默认文件缺失、无效或写入失败时 Promise 拒绝，原用户配置保持不变。
  */
-export declare function syncUserConfigFromDefault(paths: ConfigPaths): void;
+export declare function syncUserConfigFromDefault(paths: ConfigPaths): Promise<void>;
 /**
  * 对话记忆截取：从消息列表里取尾部 `rounds` 轮（1 轮 = 1 问 1 答 → 2 条）。
  *

@@ -72,14 +72,16 @@ check('能切出播放看门狗', wStart >= 0 && wEnd > wStart);
 const watchdogSrc = src.slice(wStart, wEnd);
 
 // ---------- 切出 playClip ----------
-const pStart = src.indexOf('  function playClip(clip, onStart, onEnd) {');
+const autoStart = src.indexOf('  var activeAuto = null;');
+const pStart = src.indexOf('  function playClip(');
+const autoSrc = src.slice(autoStart, pStart);
 const pEnd = src.indexOf('  var queue = Promise.resolve();');
-check('能切出 playClip', pStart >= 0 && pEnd > pStart);
+check('能切出 playClip 和自动来源检查', autoStart >= 0 && pStart > autoStart && pEnd > pStart);
 const playClip = new Function(
 	'Audio', 'CLIP_BASE', 'effectiveVolume', 'setInterval', 'clearInterval', 'Date',
 	'var playToken = 0; var current = null; var speaking = false;\n' +
 	watchdogSrc + '\n' +
-	src.slice(pStart, pEnd) +
+	autoSrc + src.slice(pStart, pEnd) +
 	'\nreturn playClip;'
 )(AudioCtor, 'clips/', () => 0.8, fakeSetInterval, fakeClearInterval, FakeDate);
 
@@ -354,7 +356,7 @@ const playClip = new Function(
 		'var speaking = false; var playToken = 0; var current = null;\n' +
 		'var officialUnavailable = false; var failedOfficialFiles = Object.create(null); var failedOfficialAt = Object.create(null); var OFFICIAL_RETRY_COOLDOWN_MS = 30000; var lastText = ""; var lastAt = 0;\n' +
 		watchdogSrc + '\n' +
-		src.slice(fStart, fEnd) +
+		autoSrc + src.slice(fStart, fEnd) +
 		'\nreturn { play: playFileLine, failed: function () { return !!failedOfficialFiles["l1.ogg"]; } };'
 	)(
 		AudioCtor, 'voice/', () => 1, (fn, ms) => ({ fn, ms }), () => {}, { warn() {} },
@@ -463,7 +465,7 @@ const playClip = new Function(
 		const history = [];
 		const mkPlayLine = new Function('byId', 'playClip', 'lineFileOf', 'lineTextOf', 'lockLine', 'enqueue', 'stopAudio', 'recent', 'RECENT_MAX', 'showBubble', 'ownBubbleTake', 'holdBubbleTail', 'endOwnBubble', 'lineSegsOf', 'trText', 'recordPlayback',
 			'var voiceLang = "zh", subLang = "zh", lastText = "", lastAt = 0; var speaking = false, playToken = 0, current = null; var officialUnavailable = false; var failedOfficialFiles = Object.create(null); var failedOfficialAt = Object.create(null); var OFFICIAL_RETRY_COOLDOWN_MS = 30000; function playFileLine() { return null; }\n' +
-			src.slice(
+			autoSrc + src.slice(
 				src.indexOf('  function playLine('),
 				src.indexOf('  // ---------- 借用 dsh-pet 的气泡 ----------')
 			) + '\nreturn playLine;'
@@ -474,7 +476,7 @@ const playClip = new Function(
 					clip: clip, onStart: onStart, onEnd: onEnd, paused: false, settled: 0,
 					start: function () {
 						const r = typeof onStart === 'function' ? onStart() : undefined;
-						if (r === false) { this.paused = true; this.settled += 1; }
+						if (r === false) { this.paused = true; this.settled += 1; this._resolve(inst); }
 						return r;
 					},
 					end: function (why) {
@@ -495,7 +497,7 @@ const playClip = new Function(
 			() => {},
 			[],
 			140,
-			(text, ms, whisper) => { got.bubbles += 1; return true; },
+			(text, ms, whisper) => { got.bubbles += 1; got.caption = [text, ms, whisper]; return true; },
 			7,
 			() => { got.tails += 1; },
 			() => { got.closes += 1; },
@@ -522,6 +524,32 @@ const playClip = new Function(
 		mkPlayLine(officialOnly, true, () => true);
 		await got.last;
 		check('原声无映射时退成字幕且不凭空启动音频', got.clips.length === 2 && got.bubbles === 2);
+		// 整句和分段都用两片。逐次控制 playing 和终态，检查字幕、展示号与收尾。
+		for (const segmented of [false, true]) {
+			const name = segmented ? '分段' : '整句';
+			const sample = segmented ? line : { ids: line.ids, d: { zh: 2 } };
+			for (const reason of ['ended', 'pause', 'stale']) {
+				const { bubbles, tails, closes } = got;
+				let active = true;
+				mkPlayLine(sample, true, () => active);
+				await new Promise(setImmediate);
+				const first = got.clips.at(-1);
+				first.start(); first.end('ended');
+				await new Promise(setImmediate);
+				const last = got.clips.at(-1);
+				check(name + '首片只开自己的字幕，未到末片不收尾 ' + reason,
+					first.clip.id === 's1' && last.clip.id === 's2' && got.bubbles === bubbles + 1 &&
+					got.caption[0] === 'ab' && got.caption[1] === (segmented ? 2900 : 2700) &&
+					!!got.caption[2] === segmented && got.tails === tails && got.closes === closes);
+				active = reason !== 'stale';
+				const seen = history.length;
+				last.start(); last.end(reason);
+				await got.last;
+				check(name + '末片核对展示号，结束留尾、取消收起、过期不起播 ' + reason,
+					last.paused === !active && got.bubbles === bubbles + 1 && history.length === seen + Number(active) &&
+					got.tails === tails + Number(reason === 'ended') && got.closes === closes + Number(reason === 'pause'));
+			}
+		}
 	}
 
 	// ---------- 切出 endOwnBubble ----------
@@ -680,13 +708,6 @@ const playClip = new Function(
 	check('原声也能分辨自然结束的 pause', /var natural = audio\.ended === true/.test(playFile));
 	check('旧尾巴先认 view 再碰定时器', /if \(ownBubbleView && sprite && sprite\.whisperView && sprite\.whisperView !== ownBubbleView\) return false;\n    if \(sprite && sprite\.whisperTimer/.test(src));
 	const playLineBody = src.slice(src.indexOf('  function playLine('), src.indexOf('  // ---------- 借用 dsh-pet 的气泡 ----------'));
-	check('切片每片起播都在 playing 验展示号', /var head = \(i === 0 && withBubble !== false && text\);/.test(playLineBody) &&
-		/var onStart = \(head \|\| typeof shouldSpeak === 'function'\) \? function \(\) \{/.test(playLineBody));
-	check('切片段头才弹气泡', /if \(head\) take = showBubble\(text, holdMs, true\)/.test(playLineBody));
-	check('整句分支同样每片验号', /var head = \(i === 0 && withBubble !== false && wholeText\);/.test(playLineBody) &&
-		/if \(head\) wholeTake = showBubble\(wholeText, wholeMs\)/.test(playLineBody));
-	check('切片末片自然结束留余量、取消立刻收', /segIndex === segCount - 1\)\s*\? function \(why\) \{ if \(why === 'ended'\) holdBubbleTail\(take\); else endOwnBubble\(take\); \}/.test(playLineBody));
-	check('整句末片同样区分 ended 与取消', /i === wholeIds\.length - 1\)\s*\? function \(why\) \{ if \(why === 'ended'\) holdBubbleTail\(wholeTake\); else endOwnBubble\(wholeTake\); \}/.test(playLineBody));
 	check('余量常量是 900ms', /var BUBBLE_TAIL_MS = 900;/.test(src));
 	check('playClip 把结束原因交给收尾', /onEnd\(why \|\| ''\);/.test(src) && /done\(natural \? 'ended' : 'pause'\)/.test(src) && /done\('error'\)/.test(src));
 	check('自然结束的 pause 走播完语义', /var natural = audio\.ended === true/.test(src));
@@ -701,7 +722,6 @@ const playClip = new Function(
 	check('原声终态先过 settled 再留尾巴', /if \(settled\) return;\n          holdBubbleTail\(take\);/.test(src));
 	check('原声入口也带展示闸', /if \(typeof shouldSpeak === 'function' && !shouldSpeak\(\)\) return null;\n      stopAudio\(\);/.test(playFile));
 	check('原声首片开口前验展示号', /if \(typeof shouldSpeak === 'function' && !shouldSpeak\(\)\) \{\n            finish\(\);/.test(playFile));
-	check('切片字幕回调也验展示号', (playLineBody.match(/if \(typeof shouldSpeak === 'function' && !shouldSpeak\(\)\) return false;/g) || []).length === 2);
 	check('字幕回调作废时让 playClip 停掉实例', /var proceed = true;\n          try \{ proceed = onStart\(\); \}/.test(src) && /if \(proceed === false\) \{\n            done\('stale'\);/.test(src));
 
 	clearTimeout(safety);

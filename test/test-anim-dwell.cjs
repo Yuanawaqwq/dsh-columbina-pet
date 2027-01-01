@@ -52,16 +52,16 @@ function desktop({ window, a, b, animations, next, reportPlayback, ms }) {
 function browser({ window, a, b, animations, next, reportPlayback, ms }) {
   const ref = current => ({ current });
   const deps = {
-    window, reportPlayback, videoARef: ref(a), videoBRef: ref(b), frontRef: ref(0),
+    window, document: new EventTarget(), reportPlayback, videoARef: ref(a), videoBRef: ref(b), frontRef: ref(0),
     cfg: { workStatusEnabled: true }, petAnims: animations, pickNext: next, isEventAnim: () => false, thumbExt: () => '.webm',
-    fetch: async () => ({ ok: true, blob: noop }), URL: { createObjectURL: () => 'blob:test', revokeObjectURL: noop },
-    animDwellRef: ref(ms), dwellRef: ref(null), pendingRef: ref(null),
+    fetch: (...args) => deps.request(...args), request: async () => ({ ok: true, blob: noop }), URL: { createObjectURL: () => 'blob:test', revokeObjectURL: noop },
+    animDwellRef: ref(ms), dwellRef: ref(null), pendingRef: ref(null), firstFrameRetryRef: ref(null),
     blobUrlRef: ref({}), pendingSquashRef: ref(false), pendingMoveRef: ref(null), facingRef: ref('left'),
     cueUrlRef: ref(null), playingPlaybackRef: ref(null), dragRef: ref({}), frozenRef: ref(false),
     animRef: ref('idle'), workStatusRef: ref(null), subtitleOwnerRef: ref(null),
     prevWorkTickRef: ref(0), prevWorkStateRef: ref('working'), workBubbleTimerRef: ref(null),
     poolIncludes: () => true, setWorkText: noop, setWorkBubbleOn: noop,
-    writeWebAnimDwell: noop, setCuePlayback: noop, clearWhisperSubtitleOverlay: noop,
+    writeWebAnimDwell: noop, clearWhisperSubtitleOverlay: noop,
     registerPose: () => noop, registerProgress: () => noop, stopThrow: noop, stopMove: noop, stopDragFollow: noop, stopSquash: noop,
   };
   const body = [
@@ -74,7 +74,7 @@ function browser({ window, a, b, animations, next, reportPlayback, ms }) {
     between(web, 'if (!cfg.workStatusEnabled) return;', 'const pool = petAnims.events?.workStatus;'), '}',
     'return {idle,start:(name,id=null)=>switchTo(name,true,id),loop:()=>switchTo("idle",false,null),setMs,dispose};',
   ];
-  return new Function(...Object.keys(deps), body.join('\n'))(...Object.values(deps));
+  return { deps, ...new Function(...Object.keys(deps), body.join('\n'))(...Object.values(deps)) };
 }
 
 function fixture(build, ms = 2000) {
@@ -202,6 +202,173 @@ check('桌面 缓存命中时即使同步翻到前台，也只给新前台挂循
   h.start('cached');
   assert.deepEqual([h.a.loop, h.b.loop, h.b.plays], [false, true, 1]);
 });
+
+// 复用浏览器的双层视频和真实换源逻辑，网络、可见性和时钟由本用例控制。
+function coldCard() {
+  const h = fixture(browser, 0);
+  const attempts = [];
+  h.deps.request = (url, { signal }) => new Promise((resolve, reject) => {
+    attempts.push({ url, signal, reject, send: (ok = true) => resolve({ ok, status: ok ? 200 : 503, blob: noop }) });
+  });
+  return Object.assign(h, {
+    attempts,
+    visibility(hidden) {
+      h.deps.document.hidden = hidden;
+      h.deps.document.dispatchEvent(new Event('visibilitychange'));
+    },
+    tick(ms) {
+      const list = h.waits(ms);
+      assert.equal(list.length, 1, '缺少唯一的 ' + ms + 'ms 定时器');
+      h.timers.delete(list[0]);
+      list[0]();
+      return list[0];
+    },
+  });
+}
+
+check('网页 首段单次断网后原卡自动出画面，成功即停止', async () => {
+  const h = coldCard();
+  h.start('月');
+  h.attempts[0].reject(new Error('offline')); await settle();
+  assert.equal(h.attempts.length, 1);
+  const late = h.tick(500);
+  assert.equal(h.attempts[1].url, h.attempts[0].url);
+  h.attempts[1].send(); await h.b.ready(); late();
+  assert(h.b.classList.contains('is-front') && !h.b.paused);
+  assert.deepEqual([h.b.plays, h.attempts.length, h.timers.size, h.reports], [1, 2, 0, []]);
+  h.dispose();
+});
+
+check('网页 首段持续 HTTP 失败最多三次，不因可见性变化重开预算', async () => {
+  const h = coldCard();
+  h.start('idle');
+  for (const delay of [500, 1500, null]) {
+    h.attempts.at(-1).send(false); await settle();
+    if (delay) h.tick(delay);
+  }
+  h.visibility(true); h.visibility(false);
+  assert.deepEqual([h.attempts.length, h.timers.size, h.deps.pendingRef.current], [3, 0, null]);
+  h.dispose();
+});
+
+check('网页 首段相同目标重跑保留两次等待，耗尽后不重开，换目标可重试', async () => {
+  const h = coldCard();
+  h.start('A');
+  for (const delay of [500, 1500]) {
+    h.attempts.at(-1).send(false); await settle();
+    const wait = h.waits(delay)[0];
+    const count = h.attempts.length;
+    h.start('A');
+    assert.equal(h.attempts.length, count);
+    assert.equal(h.tick(delay), wait);
+  }
+  h.attempts[2].send(false); await settle();
+  h.start('A'); h.start('A');
+  assert.deepEqual([h.attempts.length, h.timers.size, h.deps.pendingRef.current], [3, 0, null]);
+  h.start('B'); h.attempts[3].send(false); await settle();
+  h.tick(500); h.attempts[4].send(); await h.b.ready();
+  h.start('B');
+  assert.deepEqual([h.attempts.length, h.b.plays], [6, 1]);
+  h.dispose();
+});
+
+check('网页 首段等待或耗尽时同名点播立即接管，不丢回执、不续旧重试', async () => {
+  for (const exhausted of [false, true]) {
+    const h = coldCard();
+    h.start('A');
+    h.attempts[0].send(false); await settle();
+    const stale = h.waits(500)[0];
+    if (exhausted) {
+      h.tick(500); h.attempts[1].send(false); await settle();
+      h.tick(1500); h.attempts[2].send(false); await settle();
+    }
+    const count = h.attempts.length;
+    h.start('A', 'request');
+    h.start('A'); // 同目标的普通换源不得抢走尚未完成的点播
+    stale();
+    assert.equal(h.attempts.length, count + 1);
+    h.attempts.at(-1).send(exhausted);
+    if (exhausted) { await h.b.ready(); h.b.end(); } else await settle();
+    assert.deepEqual(h.reports, exhausted ? ['request:playing', 'request:ended'] : ['request:failed']);
+    assert.equal(h.timers.size, 0);
+    h.dispose();
+  }
+});
+
+check('网页 隐藏中同目标重跑不破坏等待，直接地址和重新挂载可接管', async () => {
+  const h = coldCard();
+  h.start('A'); h.attempts[0].send(false); await settle();
+  h.visibility(true); h.tick(500); h.start('A');
+  assert.equal(h.attempts.length, 1);
+  h.visibility(false); h.attempts[1].send(false); await settle();
+  h.deps.cueUrlRef.current = '/local/cue';
+  h.start('A');
+  assert.equal(h.attempts[2].url, '/local/cue');
+  h.attempts[2].send(false); await settle();
+  assert.equal(h.timers.size, 0);
+  h.start('A'); h.attempts[3].send(false); await settle();
+  h.dispose();
+  h.start('A');
+  assert.equal(h.attempts.length, 5);
+  h.dispose();
+});
+
+check('网页 等待时隐藏不发请求，恢复可见两次通知只继续一次，卸载取消等待', async () => {
+  const h = coldCard();
+  h.start('A');
+  h.attempts[0].send(); await settle(); h.b.onerror();
+  h.visibility(true); h.tick(500); h.visibility(true);
+  assert.equal(h.attempts.length, 1);
+  h.visibility(false); h.visibility(false);
+  assert.equal(h.attempts.length, 2);
+  h.visibility(true); h.attempts[1].send(false); await settle();
+  h.tick(1500); h.dispose(); h.visibility(false);
+  assert.deepEqual([h.attempts.length, h.timers.size, h.deps.pendingRef.current], [2, 0, null]);
+});
+
+check('网页 10 秒首段超时的迟到响应不能换源，新形象接管重试和回调', async () => {
+  const h = coldCard();
+  h.start('old'); h.tick(10000);
+  assert(h.attempts[0].signal.aborted);
+  const stale = h.waits(500)[0]; assert(stale);
+  h.start('new');
+  assert(!h.timers.has(stale)); stale();
+  h.attempts[0].send(); await h.b.ready();
+  assert.equal(h.b.plays, 0);
+  h.attempts[1].send(); await h.b.ready();
+  assert(h.attempts[1].url.includes('/new.'));
+  assert.deepEqual([h.attempts.length, h.b.plays, h.timers.size], [2, 1, 0]);
+  h.dispose();
+});
+
+check('网页 四卡分别恢复，卸载、换源与迟到的旧定时器互不干扰', async () => {
+  const cards = Array.from({ length: 4 }, coldCard);
+  for (const h of cards) { h.start('A'); h.attempts[0].send(false); }
+  await settle();
+  const detached = cards[0].waits(500)[0]; assert(detached);
+  cards[0].dispose(); assert.equal(cards[0].timers.size, 0); detached();
+  cards[1].visibility(true); cards[1].tick(500); cards[1].start('B'); cards[1].visibility(false);
+  cards[2].tick(500); cards[3].tick(500);
+  for (const h of cards.slice(1)) { h.attempts[1].send(); await h.b.ready(); }
+  assert.deepEqual(cards.map(h => [h.attempts.length, h.b.plays]), [[1, 0], [2, 1], [2, 1], [2, 1]]);
+  assert(cards[1].attempts[1].url.includes('/B.'));
+  cards.slice(1).forEach(h => h.dispose());
+});
+
+check('网页 首段点播、直接地址和已有画面的后续换源失败不走首帧重试', async () => {
+  const h = coldCard();
+  h.start('A'); h.start('A', 'request');
+  h.attempts[0].send(false); await settle();
+  assert.deepEqual([h.reports, h.timers.size], [['request:failed'], 0]);
+  h.deps.cueUrlRef.current = '/local/cue';
+  h.start('url'); h.attempts[1].send(false); await settle();
+  assert.equal(h.timers.size, 0);
+  h.start('B'); h.attempts[2].send(); await h.b.ready();
+  h.start('C'); h.attempts[3].send(false); await settle();
+  assert.deepEqual([h.attempts.length, h.timers.size, h.b.plays, h.reports], [4, 0, 1, ['request:failed']]);
+  h.dispose();
+});
+
 
 function desktopPower() {
   const h = fixture(desktop, 0);

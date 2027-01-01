@@ -154,7 +154,9 @@ function checkStartupDiag(config, dir) {
   }
   const boot = src.slice(src.indexOf("function apply(ctx)"));
   const read = boot.search(/applyDiagLogSetting\(join\(userRoot,\s*["']main-config\.jsonc["']\)\)/);
-  ok(read >= 0 && read < boot.indexOf("startHelper(") && read < boot.indexOf("ensureVoicePack("), "启动 helper 和语音安装前先读取日志配置");
+  // A2 起启动入口并入 desktopController.initialize()（原先的 startHelper()）。
+  const start = boot.search(/desktopController\.initialize\(\)|startHelper\(/);
+  ok(read >= 0 && start >= 0 && read < start && read < boot.indexOf("ensureVoicePack("), "启动 helper 和语音安装前先读取日志配置");
 }
 
 async function checkRuntimeDiag() {

@@ -11,7 +11,7 @@
 <p><strong>中文</strong> | <a href="README.en.md">English</a> | <a href="README.ja.md">日本語</a></p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-a98cc9.svg)](LICENSE)
-![DSH](https://img.shields.io/badge/DSH-0.2.x%20%7C%200.3.0--rc.5-a98cc9.svg)
+![DSH](https://img.shields.io/badge/DSH-0.2.x%20%7C%200.3.0--rc.5%20%7C%200.4.0--rc.2-a98cc9.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-a98cc9.svg)
 
 <br />
@@ -55,6 +55,14 @@
 ## 更新公告
 
 > 逐版本明细见 [CHANGELOG.md](./CHANGELOG.md)；可下载的包见 [Releases](https://github.com/Yuanawaqwq/dsh-columbina-pet/releases)。最近几个版本会在这里留一段，说明**改了什么、要不要动设置**。
+
+### 1.3.3
+
+支持 DeepSeek Harness **0.4.0-rc.1 和 0.4.0-rc.2**。升级后完整退出并重开 DSH，刷新已有网页。原有偏好和语音包可继续使用。
+
+- 拖动桌宠时保留细微移动。两只桌宠持续接触时只回弹一次，分开后可再次触发。
+- 多宠共用一次光标取样，各自判断鼠标位置。网页同时显示多只桌宠时共用正在加载的语音索引。AI 碎碎念仍然静音。
+- 桌面原声默认设置每页成功载入一次。文件读取失败时，桌宠可见期间最多再试两次。
 
 ### 1.3.2
 
@@ -252,8 +260,10 @@ AI 碎碎念始终静音，包括手动生成和不带图的气泡。普通聊�
 
 | 项 | 要求 |
 | --- | --- |
-| DSH | 已在隔离环境通过安装检查的版本包括 0.2.0-rc.1–rc.2、0.2.1-rc.1–rc.5、0.2.2-rc.1–rc.5、0.3.0-rc.1–rc.5 |
-| Node.js | ≥ 22.12 |
+| DSH | 通过版本兼容判定的候选版包括 0.2.0-rc.1–rc.2、0.2.1-rc.1–rc.5、0.2.2-rc.1–rc.5、0.3.0-rc.1–rc.5、0.4.0-rc.1–rc.2 |
+| 本轮隔离安装验证 | 0.3.0-rc.5 / 0.4.0-rc.1 / 0.4.0-rc.2 |
+| 旧版安装范围 | 沿用从 0.2.0-rc.1 起的 0.2.x 安装范围。DSH 启用预发布版本匹配时也可能接受部分 alpha 版本，已验证的 RC 见上行。 |
+| Node.js | ≥ 22.12（插件）。单独运行 DSH 0.4.0-rc.2 CLI 需 Node.js ^24.22.3 或 ≥ 26.13.1 |
 | 系统 | Windows / macOS / Linux |
 | Electron | 43.3.0（首次运行自动下载，或手动 `node scripts/ensure-electron.mjs`） |
 
@@ -326,7 +336,7 @@ FFMPEG=/path/to/ffmpeg node scripts/shrink-webm.mjs --crf 30 --backup D:/backup/
 
 **④ 选安装方式**
 
-- 插件市场 / `npm i dsh-columbina-pet`：只下 tarball（148 MB），不带 git 历史
+- 插件市场 / `npm i dsh-columbina-pet`：只下 tarball（149 MB），不带 git 历史
 - `git clone` 源码安装：仓库带完整历史，比 tarball 更大；升级也要自己拉
 - 升级时 npm 会重新取整包（本地缓存命中会快很多），所以「素材外置」对反复升级最划算
 
@@ -334,7 +344,7 @@ FFMPEG=/path/to/ffmpeg node scripts/shrink-webm.mjs --crf 30 --backup D:/backup/
 
 > ℹ️ **可以与上游 `dsh-pet` 并存**（1.0.4 起）：本插件的路由前缀、bridge scheme、用户目录、会话身份都已迁到 `dsh-columbina-pet*` 命名空间，不再和上游抢 `/dsh-pet-7340`。为兼容旧书签仍会尝试注册旧前缀，旧前缀被上游占用时静默跳过。
 
-> 📦 **第一次安装会等一会儿**：包里有四套 2D live 形象的动作视频，tarball 约 148 MB（解开约 161 MB）。从 GitHub 或 npm 拉取慢几分钟是正常的，中途别取消；装完还要**完整退出 DSH 再打开**，桌宠才会换上新代码。
+> 📦 **第一次安装会等一会儿**：包里有四套 2D live 形象的动作视频，tarball 约 149 MB（解开约 163 MB）。从 GitHub 或 npm 拉取慢几分钟是正常的，中途别取消；装完还要**完整退出 DSH 再打开**，桌宠才会换上新代码。
 
 ### 通过 DSH 插件管理安装（推荐）
 
@@ -365,7 +375,7 @@ npm install dsh-columbina-pet
 ```jsonc
 {
   "dependencies": {
-    "dsh-columbina-pet": "^1.3.2"
+    "dsh-columbina-pet": "^1.3.3"
   },
   "dsh": {
     "profile": {
@@ -380,14 +390,14 @@ npm install dsh-columbina-pet
 
 **完整退出 DSH 再打开**（关窗口、刷新页面都不算重启）。
 
-### 从 npm 安装（1.3.2）
+### 从 npm 安装
 
 ```bash
 cd ~/.dsh/profiles/<你的 profile>
-npm install dsh-columbina-pet@1.3.2
+npm install dsh-columbina-pet@1.3.3
 ```
 
-> 在 DSH 0.3.0-rc.5 上，pnpm 可能提示缺少由宿主和网页提供的依赖。请先核对安装退出码和重启后的插件状态。若插件无法加载，请检查具体报错。
+> 在 DSH 0.3.0-rc.5、0.4.0-rc.1 和 0.4.0-rc.2 上，pnpm 可能提示缺少由宿主和网页提供的依赖。先核对安装退出码。完整重启后，检查 `activatedVersion` 是否为目标版本、`hostModulesSha256` 与 `activatedHostModulesSha256` 是否一致。若插件无法加载，请检查具体报错。
 
 装完同样把 `dsh-columbina-pet` 加进 profile 的 `dsh.profile.bundles`，然后**完整退出 DSH 再打开**。
 
@@ -407,7 +417,7 @@ npm install file:C:\path\to\dsh-columbina-pet
 npm install file:/path/to/dsh-columbina-pet
 ```
 
-> 说明：仓库自带约 147 MB 的 2D 形象动作素材（语音包外置、不在仓库里；形象沿用 1.1.11 的原始素材，不做有损压缩），npm 包 tarball 约 148 MB、解开约 161 MB。想自己瘦身可以跑 `node scripts/shrink-webm.mjs`：VP9+alpha 重编码，crf 24 实测 143.4 MB → 87.3 MB，首帧 RGB 平均差 0.5/255、透明边缘最大差 4/255，肉眼看不出差别。国内直连 registry 可能较慢；网络不好时优先走 GitHub 或 Release 附件，或按下面的镜像写法加速。
+> 说明：仓库自带约 147 MB 的 2D 形象动作素材（语音包外置、不在仓库里；形象沿用 1.1.11 的原始素材，不做有损压缩），npm 包 tarball 约 149 MB、解开约 163 MB。想自己瘦身可以跑 `node scripts/shrink-webm.mjs`：VP9+alpha 重编码，crf 24 实测 143.4 MB → 87.3 MB，首帧 RGB 平均差 0.5/255、透明边缘最大差 4/255，肉眼看不出差别。国内直连 registry 可能较慢；网络不好时优先走 GitHub 或 Release 附件，或按下面的镜像写法加速。
 
 ### 国内网络加速（可选）
 
@@ -518,7 +528,7 @@ node node_modules/dsh-columbina-pet/scripts/ensure-electron.mjs
 
 ### 第一次安装很慢、像卡住了
 
-- tarball 约 148 MB（解开约 161 MB），慢几分钟是正常的，**别中途取消**——取消会留下半个 `node_modules`。
+- tarball 约 149 MB（解开约 163 MB），慢几分钟是正常的，**别中途取消**——取消会留下半个 `node_modules`。
 - 磁盘至少留 400 MB；代理/公司网可能拦 npm registry。
 - 真卡死：删掉 `node_modules/dsh-columbina-pet` 再装一次即可（其它依赖不用动）。
 
@@ -644,7 +654,7 @@ node node_modules/dsh-columbina-pet/scripts/ensure-electron.mjs
 
 - 语音索引：`runtime/electron-helper/voice/voice-index.js`（`window.__COLUMBINA_VOICE`，含台词表、语义词组、四套 skins、表情包标签）。
 - 音频：外置在 `~/.dsh/columbina-pet/voice/official/<lang>/<file>.ogg`（77 句 × 三语，首次启动下载；包内的 `runtime/electron-helper/voice/official` 已从 npm 包排除）。94 段切片音频在 `runtime/electron-helper/voice/clips/`。
-- 设置镜像：`runtime/electron-helper/voice/voice-settings.js` 是默认值的静态副本；菜单里的调整也会写进浏览器 `localStorage`（键 `columbina-voice-local-v1`）。
+- 桌宠在每个桌面窗口只读取一次 `runtime/electron-helper/voice/voice-settings.js` 中的默认值，读取失败时最多重试两次。手工修改这个文件后，重新加载桌宠页面才会读到新值。菜单调整保存在浏览器 `localStorage`（键 `columbina-voice-local-v1`），本地偏好的时间戳较新时优先采用本地值。
 - 想加台词：在 `voice-index.js` 的 `lines` / `menu` 里加条目，把音频放进对应语言目录，重启桌宠即可。菜单标签会映射到台词下标，改标签别忘了同步改 `menu`。
 - 想换角色：替换四套 `webm` 动作、`assets/memes`、`voice/official/*` 与 `voice-index.js`，再把 `assets/config.jsonc` 里的名字与人设改成你的角色。
 

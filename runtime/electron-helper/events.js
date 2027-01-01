@@ -115,6 +115,25 @@ PetSprite.prototype.onBalanceTick = function onBalanceTick(state, tick, manual) 
   this.showBalanceNow(state, manual);
 };
 
+// 新查询和点击展开都重新给足阅读时间，不改动画和碎碎念自己的定时器。
+function resetBalanceTimer(sprite) {
+  if (sprite.bubbleTimer !== null) window.clearTimeout(sprite.bubbleTimer);
+  sprite.bubbleTimer = window.setTimeout(() => {
+    sprite.bubbleOn = false;
+    sprite.renderBubble();
+  }, BUBBLE_DURATION_MS);
+}
+
+function showBalanceBubble(sprite, state) {
+  sprite.bubbleOn = true;
+  sprite.balanceWrap = !state.ok; // 无读数时用紧凑的文字说明。
+  sprite.balanceView = S.balanceBubbleView(state);
+  sprite.balanceState = state;
+  sprite.balanceExpanded = false;
+  sprite.renderBubble();
+  resetBalanceTimer(sprite);
+}
+
 // 余额不可用（服务商未登记 / 缺凭证 / 抓取失败）：只弹**文字说明**气泡，不播档位动画
 // （非 ok 没有百分比语义，档位动画无从映射）。显隐/定时与成功路径同一套（10s 自动消失）；
 // 不 stopMove——本次没有动画要抢前台，宠物没必要停下漫游。
@@ -123,17 +142,7 @@ PetSprite.prototype.showBalanceNotice = function showBalanceNotice(state, manual
   if (!this.pet.balanceEnabled && !manual) return; // 自动轮询受开关门控；手动无条件通过
   if (this.frozen && !manual) return; // 占用锁：自动来源不看；手动照常（用户问了就得有答复）
   if (!state || state.ok) return;
-  this.bubbleOn = true;
-  this.balanceWrap = true; // 文字说明可能多行：renderBubble 据此套用紧凑变体（字号缩到 0.75、宽度下限更窄）
-  this.balanceView = S.balanceBubbleView(state);
-  this.balanceState = state; // 留着：不可用状态不可展开，但要防止上一次的余额读数残留在字段里
-  this.balanceExpanded = false; // 文字说明没有展开态
-  this.renderBubble();
-  if (this.bubbleTimer !== null) window.clearTimeout(this.bubbleTimer);
-  this.bubbleTimer = window.setTimeout(() => {
-    this.bubbleOn = false;
-    this.renderBubble();
-  }, BUBBLE_DURATION_MS);
+  showBalanceBubble(this, state);
 };
 
 // ---- 碎碎念 / 命令气泡 / 对话回复 / 清空（**四合一**）：不再各自轮询 ----
@@ -213,18 +222,7 @@ PetSprite.prototype.showBalanceNow = function showBalanceNow(state, manual) {
   if (!state || !state.ok) return;
   const p = S.balancePercent(state);
   if (!manual && p === undefined) return; // 自动轮询没有百分比语义：没有档位依据，不弹（手动仍要给答复）
-  this.bubbleOn = true;
-  this.balanceWrap = false; // 正常余额气泡用常规尺寸，别继承上一次文字说明的紧凑变体
-  this.balanceView = S.balanceBubbleView(state);
-  this.balanceState = state; // 展开态要拿完整读数现算三窗口行（balanceView 只是收起态那两行）
-  this.balanceExpanded = false; // 新一轮查询一律从收起态开始（与浏览器一致）
-  this.renderBubble();
-  // 气泡 10s 定时消失（与动画解耦：即使动画被点击/拖拽打断，气泡也按时收起；重复触发先清旧定时器）
-  if (this.bubbleTimer !== null) window.clearTimeout(this.bubbleTimer);
-  this.bubbleTimer = window.setTimeout(() => {
-    this.bubbleOn = false;
-    this.renderBubble();
-  }, BUBBLE_DURATION_MS);
+  showBalanceBubble(this, state);
   // 档位动画：开关关闭的宠物不演；没有百分比语义（纯余额金额）也没有档位可映射
   if (!this.pet.balanceEnabled) return;
   if (p === undefined) return;
@@ -260,11 +258,7 @@ PetSprite.prototype.toggleBalanceDetail = function toggleBalanceDetail() {
     this.bubble.classList.remove('is-fading');
     this.renderBubble(); // 重绘内容 + 重报控件矩形（展开态宽度变了，矩形也得跟着变）
   }, BALANCE_FADE_MS);
-  if (this.bubbleTimer !== null) window.clearTimeout(this.bubbleTimer);
-  this.bubbleTimer = window.setTimeout(() => {
-    this.bubbleOn = false;
-    this.renderBubble();
-  }, BUBBLE_DURATION_MS);
+  resetBalanceTimer(this);
 };
 
 // ---------- 轮询组装（容器统一拉取/触发，与浏览器 PetMulti 同一套路径；boot 成功后调用） ----------

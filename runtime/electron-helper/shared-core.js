@@ -164,7 +164,7 @@ const translateRects = (rects, dx, dy) => rects.map((r) => ({
 }));
 
 //#endregion
-//#region src/shared/motion.ts
+//#region pet/motion-plan
 const planMove = (o) => {
 	const side = o.sideAllow ?? 0;
 	const distance = randomBetween(o.minDist, o.maxDist);
@@ -185,6 +185,8 @@ const planMove = (o) => {
 		totalRatio: Math.abs(target - o.cx) / o.W
 	};
 };
+//#endregion
+//#region src/shared/motion.ts
 const anchorPixel = (o) => {
 	const height = o.size * 9 / 16;
 	const a = o.area ?? {
@@ -669,6 +671,8 @@ const PET_DISPLAYS = [
 ];
 const isWebVisible = (display) => display === "web" || display === "both";
 const isDesktopVisible = (display) => display === "desktop" || display === "both";
+//#endregion
+//#region pet/config-pets
 function flattenConfigPets(merged) {
 	const out = [];
 	for (const [entry, conf] of Object.entries(merged)) {
@@ -690,9 +694,9 @@ function flattenConfigPets(merged) {
 	}
 	return out;
 }
-
 //#endregion
-//#region src/shared/fonts.ts
+
+//#region pet/font-presets
 const FONT_PRESETS = [
 	{
 		id: "candy",
@@ -747,6 +751,8 @@ function resolveFontPx(font, size) {
 		tip: TIP_FONT_BASE_PX * ratio * scale
 	};
 }
+//#endregion
+//#region src/shared/fonts.ts
 const BUBBLE_OVERLAP_RATIO = .108;
 const BUBBLE_METRICS = {
 	lineHeight: 1.6,
@@ -1401,6 +1407,8 @@ const screenOfBox = (space, x, y) => {
 	const hit = indexAtPoint(space.areas, cx, cy);
 	return hit >= 0 ? hit : nearestIndex(space.areas, cx, cy);
 };
+//#endregion
+//#region pet/throw-math
 const trimTrail = (trail, now) => {
 	const cutoff = now - TRAIL_KEEP_MS;
 	let i = 0;
@@ -1530,6 +1538,8 @@ const throwStep = (s, dtRaw, b, physics = DEFAULT_PHYSICS) => {
 		atRest
 	};
 };
+//#endregion
+//#region pet/desktop-throw-region
 const throwStepRegion = (s, dtRaw, space, physics = DEFAULT_PHYSICS, lockScreen = -1) => {
 	const dt = Math.min(Math.max(dtRaw, 0), MAX_STEP_DT);
 	let { x, y, vx, vy } = s;
@@ -1932,6 +1942,8 @@ async function fetchState(baseUrl = "/dsh-columbina-pet-7340/state", wait) {
 		return null;
 	}
 }
+//#endregion
+//#region pet/state-readers
 /** 遍历 S 的所有叶子（顺序：sections 在前、pets 在后） */
 function* walkLeaves(s) {
 	for (const [name, leaf$1] of Object.entries(s.sections ?? {})) yield ["sections." + name, leaf$1];
@@ -2037,6 +2049,8 @@ function readThrow(leaf$1) {
 		power: d.power
 	};
 }
+//#endregion
+//#region pet/desktop-state-write
 async function postAction(baseUrl, body) {
 	try {
 		const res = await fetch(baseUrl, {

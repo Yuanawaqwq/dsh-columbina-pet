@@ -82,6 +82,9 @@ async function loadConfig() {
 
 // ---------- 启动（配置校验通过才建 sprite；失败大声报错 + 5s 自动重试） ----------
 async function boot() {
+  // B3：重载/重新 boot 期间不接 display 更新（收到即以否定信号回绝，避免改到半销毁的 sprite）。
+  displayUpdateReady = false;
+  if (window.__dshPetDebug) window.__dshPetDebug.reloading = true;
   try {
     const cfg = await loadConfig();
     config = cfg;
@@ -102,6 +105,7 @@ async function boot() {
       // syncDesktop() 在配置变化时重建 helper，手动流则需自行重启。
       hideError();
       console.info('[dsh-pet] no desktop pets; closing this helper window (tray stays)');
+      if (window.__dshPetDebug) window.__dshPetDebug.reloading = false;
       window.close();
       return;
     }
@@ -120,6 +124,18 @@ async function boot() {
     startLoops();
     stopWhisperView?.();
     stopWhisperView = S.watchWhisperView(BASE + '/whisper-view', pet.whisperEnabled ? [pet.id] : [], petWindowVisibility);
+    // B3：sprite 已建成、订阅已在脚本末尾注册 → 报告本窗当前页面绑定就绪（只在此时报一次；重载会重走这里，
+    // 但主进程已在 did-start-navigation 撤掉旧绑定/资格，迟到的重绑不会恢复资格）。
+    displayUpdateReady = true;
+    displayUpdatePetId = String(pet.id);
+    if (window.__dshPetDebug) window.__dshPetDebug.reloading = false;
+    if (displayUpdateSubscribed && window.petBridge && typeof window.petBridge.reportDisplayBound === 'function') {
+      try {
+        window.petBridge.reportDisplayBound(displayUpdatePetId, pet.size);
+      } catch (e) {
+        console.warn('[dsh-pet] display bind report failed: ' + (e && e.message ? e.message : String(e)));
+      }
+    }
   } catch (e) {
     const msg = '配置加载失败：' + (e && e.message ? String(e.message) : String(e));
     // 首次失败先静默（多半是启动竞态，见 bootFailures 的说明），下一次 5s 重试仍失败才报。
@@ -177,4 +193,122 @@ window.addEventListener('resize', () => {
 });
 
 injectAssets();
+
+// ---------- B3：显示位置热更新（desktop ↔ both） ----------
+// 只更新配置模型与活跃 sprite 的显示字段，绝不重跑 boot/startLoops/playIdle/watchWhisperView/刷新首帧。
+// 监听器在 boot 之前注册一次；不支持的旧 preload 没有 onDisplayUpdate → 热更新全程不参与，冷启动照常。
+const DISPLAY_UPDATE_VALUES = ['web', 'desktop', 'both', 'none'];
+let displayUpdateOff = null;
+let displayUpdateSubscribed = false;
+let displayUpdateReady = false;
+let displayUpdatePetId = '';
+let displayUpdateLastSeq = -1;
+
+function displayUpdateActivePet() {
+  return Array.isArray(sprites) && sprites[0] ? sprites[0].pet : null;
+}
+
+function displayUpdateReport(seq, petId, ok) {
+  if (!window.petBridge || typeof window.petBridge.reportDisplayApplied !== 'function') return;
+  try {
+    window.petBridge.reportDisplayApplied(seq, petId, ok);
+  } catch (e) {
+    console.warn('[dsh-pet] display applied report failed: ' + (e && e.message ? e.message : String(e)));
+  }
+}
+
+function displayUpdateDeny(seq, myPetId, reason) {
+  const dbg = window.__dshPetDebug || (window.__dshPetDebug = {});
+  dbg.lastDisplayUpdate = { seq, ok: false, reason };
+  displayUpdateReport(seq, myPetId, false);
+}
+
+function handleDisplayUpdate(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return;
+  const seq = Number.isInteger(payload.seq) && payload.seq >= 0 ? payload.seq : -1;
+  if (seq < 0) return; // 没有合法序号无法向主进程确认/否定
+  if (seq <= displayUpdateLastSeq) {
+    // 重复/过期的批次：幂等忽略，绝不因重投的旧消息发否定信号破坏当前批次。
+    return;
+  }
+  const active = displayUpdateActivePet();
+  const activeId = active && active.id !== undefined && active.id !== null ? String(active.id) : '';
+  const myPetId = activeId || displayUpdatePetId;
+  const deny = (reason) => {
+    displayUpdateLastSeq = seq;
+    displayUpdateDeny(seq, myPetId, reason);
+  };
+  if (payload.version !== 1) return deny('unsupported-version');
+  // 未订阅、尚未完成建 sprite、或正在重载：一律否定，绝不在半初始化状态改配置。
+  if (!displayUpdateSubscribed || !displayUpdateReady || !window.__dshPetDebug || window.__dshPetDebug.reloading === true) {
+    return deny('not-ready');
+  }
+  if (!active || !activeId || !config || !Array.isArray(config.pets)) return deny('pet-missing');
+  const items = payload.pets;
+  if (!Array.isArray(items)) return deny('bad-message');
+  if (items.length !== config.pets.length) return deny('pet-missing');
+  const seen = new Set();
+  let changed = false;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const cur = config.pets[i];
+    if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !item.id) return deny('bad-message');
+    if (!DISPLAY_UPDATE_VALUES.includes(item.display)) return deny('bad-display');
+    if (seen.has(item.id)) return deny('bad-message');
+    seen.add(item.id);
+    // 全序列按 id 与原顺序逐项核对：缺宠、多宠、换序、换 id 都拒绝。
+    if (!cur || typeof cur !== 'object' || String(cur.id) !== item.id) return deny('order-mismatch');
+    if (item.display !== cur.display) {
+      // 只放行 desktop ↔ both；涉及 web/none 的变更会改变桌面窗口集合，归宿主冷启动管。
+      if (!(S.isDesktopVisible(cur.display) && S.isDesktopVisible(item.display))) return deny('display-set-change');
+      changed = true;
+    }
+  }
+  const myConfigIndex = config.pets.findIndex((p) => p && String(p.id) === activeId);
+  if (myConfigIndex < 0) return deny('pet-missing');
+  // 在临时值里筛选桌面可见宠物，确认本窗（CONFIG.petIndex）仍命中自己之后才提交。
+  const filtered = config.pets
+    .map((p, i) => ({ ...p, display: items[i].display }))
+    .filter((p) => S.isDesktopVisible(p.display));
+  const petIndex = Number(CONFIG.petIndex);
+  if (!Number.isInteger(petIndex) || petIndex < 0 || !filtered[petIndex] || String(filtered[petIndex].id) !== activeId) {
+    return deny('pet-missing');
+  }
+  // 提交：只改显示字段。config.pets 与活跃 sprite.pet 正常是同一对象（sprite.js 直接引用传入的 pet），
+  // 若某调用方给的是副本，也把活跃副本的 display 同步过去。
+  for (let i = 0; i < items.length; i++) config.pets[i].display = items[i].display;
+  const mine = config.pets[myConfigIndex];
+  if (active !== mine) active.display = mine.display;
+  if (active !== sprites[0].pet) sprites[0].pet.display = items[myConfigIndex].display;
+  displayUpdateLastSeq = seq;
+  const dbg = window.__dshPetDebug || (window.__dshPetDebug = {});
+  dbg.lastDisplayUpdate = { seq, ok: true, changed };
+  dbg.reloading = false;
+  displayUpdateReport(seq, activeId, true);
+}
+
+if (window.petBridge && typeof window.petBridge.onDisplayUpdate === 'function') {
+  try {
+    const off = window.petBridge.onDisplayUpdate(handleDisplayUpdate);
+    if (typeof off === 'function') displayUpdateOff = off;
+    displayUpdateSubscribed = true;
+  } catch (e) {
+    displayUpdateSubscribed = false;
+    console.warn('[dsh-pet] display subscription failed: ' + (e && e.message ? e.message : String(e)));
+  }
+}
+// 换页面/退出：立即撤订阅并标记未就绪（之后的任何消息都不会再被本页接受）。
+window.addEventListener('pagehide', () => {
+  displayUpdateReady = false;
+  displayUpdateSubscribed = false;
+  if (displayUpdateOff) {
+    try {
+      displayUpdateOff();
+    } catch {
+      /* 页面已在卸载，解除失败的残留监听随页面销毁 */
+    }
+    displayUpdateOff = null;
+  }
+});
+
 void boot();

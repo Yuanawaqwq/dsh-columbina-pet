@@ -41,11 +41,17 @@ function spriteHitRect(bounds, margins) {
   const stageW = bounds.width - ml * 2;
   const stageH = (stageW * CANVAS_H) / STAGE_W;
   const bottomPad = (stageH * (CANVAS_H - FEET_Y)) / CANVAS_H;
+  return bodyRect(bounds.x + ml, bounds.y + mt, stageW, bottomPad);
+}
+
+// 碰撞站场已经提供身体所在舞台的左上角及精确 bottomPad，不再从窗口余量反推。
+function bodyRect(x, y, stageW, bottomPad) {
+  const stageH = (stageW * CANVAS_H) / STAGE_W;
   return {
-    left: bounds.x + ml + (HIT_BOX.x0 / STAGE_W) * stageW,
-    top: bounds.y + mt + bottomPad + (HIT_BOX.y0 / CANVAS_H) * stageH,
-    right: bounds.x + ml + (HIT_BOX.x1 / STAGE_W) * stageW,
-    bottom: bounds.y + mt + bottomPad + (HIT_BOX.y1 / CANVAS_H) * stageH,
+    left: x + (HIT_BOX.x0 / STAGE_W) * stageW,
+    top: y + bottomPad + (HIT_BOX.y0 / CANVAS_H) * stageH,
+    right: x + (HIT_BOX.x1 / STAGE_W) * stageW,
+    bottom: y + bottomPad + (HIT_BOX.y1 / CANVAS_H) * stageH,
   };
 }
 
@@ -106,9 +112,10 @@ function pointerZone(bounds, point, margins) {
  * @param {{dragging:boolean, rects:Array<{x:number,y:number,width:number,height:number}>}} [input]
  *   新渲染端上报的窗口局部交互矩形。菜单/聊天框只占自己的区域；拖拽仍拥有完整输入租约。
  * @param {{l:number,t:number}} [margins] 渲染端上报的窗口余量（DIP），见 spriteHitRect
+ * @param {'body'|'margin'|'outside'} [knownZone] 同一窗口、同一轮轮询已算出的分区
  * @returns {boolean} 新的穿透状态
  */
-function decideWindowIgnore(bounds, point, ignoring, busy, offBodyMs = 0, input, margins) {
+function decideWindowIgnore(bounds, point, ignoring, busy, offBodyMs = 0, input, margins, knownZone) {
   if (busy) {
     if (!input || input.dragging) return false; // 兼容旧渲染端；拖拽租约绝不被位置判定打断
     const inControl = input.rects.some(
@@ -118,9 +125,9 @@ function decideWindowIgnore(bounds, point, ignoring, busy, offBodyMs = 0, input,
         point.y >= bounds.y + r.y &&
         point.y < bounds.y + r.y + r.height,
     );
-    return !inControl && pointerZone(bounds, point, margins) !== 'body';
+    return !inControl && (knownZone ?? pointerZone(bounds, point, margins)) !== 'body';
   }
-  const zone = pointerZone(bounds, point, margins);
+  const zone = knownZone ?? pointerZone(bounds, point, margins);
   if (zone === 'outside') return true; // 窗外：恢复穿透
   if (zone === 'body') return false; // 宠物身上：可交互
   if (offBodyMs >= OFF_BODY_RELEASE_MS) return true; // 余量区停留超时：恢复穿透
@@ -135,6 +142,7 @@ module.exports = {
   POINTER_POLL_MS,
   OFF_BODY_RELEASE_MS,
   spriteHitRect,
+  bodyRect,
   pointerZone,
   decideWindowIgnore,
 };
